@@ -20,7 +20,8 @@
 - 源码门禁：`format:check` / `lint` / `typecheck` 全 0；全量 `npx vitest run tests/` 186 文件 / 1,646 用例全绿。
 - 契约：`mobileViewTransition.test.ts` 5 例反向契约；`mobileTaskWorkbench.test.ts` 23 例；`mobileDashboardModel.test.ts` 16 例。
 - 移动端实测：412×915 DPR2.625，8 次切页 `commit` 0–1ms、`layout` 0、`vt: []`，DOM 节点空数据 95–153、带记录时任务页 439，`docWidth` 恒 412；IDB `bundles=0` / `pendingBundles=3` 时看板完整。
-- 小米真机（22041216C）：8 次切页后 `dumpsys gfxinfo` 700 帧、Janky 22 帧（3.14%）、95th 14ms、99th 29ms。
+- 小米真机（22041216C）：`adb pull` 回的已安装 `base.apk` 内 `assets/public/assets/index-wZ67lxwT.js` 611,298 字符，含「写下第一件事」「本机 · 未同步」，不含 `view-transition-name` —— 装机产物确为新 UI。
+- 一次 `dumpsys gfxinfo` 读数（700 帧 / Janky 22 帧 3.14% / 95th 14ms）未核验当时屏幕是否仍处于解锁前台，按参考值记录，不作验收依据。
 - 打包门禁：`npm run dist` exit 0；`npm run verify:packaged` PASS（便携版 `version=1.11.7`）；`smoke:window-visible:launch` 通过（pid 34176、4,495ms、实例已回收）。
 - 三端安装矩阵：
 
@@ -38,7 +39,8 @@
 
 ## 已知限制
 
-- 华为平板本轮网络不可达（四个地址均 10060 超时），三端同版门禁未闭合；不得据此宣称三端已验收。
+- 华为平板本轮网络不可达（`192.168.1.6/7:5555` 均 10060 超时，16:27 复测同），三端同版门禁未闭合；不得据此宣称三端已验收。
+- 小米真机在测量后进入锁屏，未取得任务页与统计页的真机截图；这两页的验收依据为 412×915 DPR2.625 的本地 WebView 截图与已安装包内 bundle 标记。
 - 移动端统计看板的本机记录只覆盖当前能读到的 `pendingBundles`；已被清理的本机队列不会回填。
 - 未做手机与平板高分屏的逐张截图核对，只覆盖 412×915 DPR2.625 的移动视口。
 
