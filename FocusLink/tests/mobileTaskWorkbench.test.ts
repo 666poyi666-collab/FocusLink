@@ -18,6 +18,19 @@ const pageSource = fs.readFileSync(
   'utf8',
 );
 
+const tasksCss = fs.readFileSync(path.join(process.cwd(), 'src', 'mobile', 'tasks-v2.css'), 'utf8');
+
+function normalizeCss(source: string): string {
+  return source.replace(/\s+/g, ' ');
+}
+
+function cssRule(source: string, selector: string): string {
+  const start = source.indexOf(`${selector} {`);
+  expect(start, `${selector} 不存在`).toBeGreaterThanOrEqual(0);
+  const end = source.indexOf('}', start);
+  return source.slice(start, end);
+}
+
 function sliceSource(source: string, start: string, end: string): string {
   const from = source.indexOf(start);
   expect(from, `${start} 不存在`).toBeGreaterThanOrEqual(0);
@@ -134,8 +147,8 @@ describe('batch mode contract', () => {
     expect(pageSource).toMatch(/确认删除 \$\{selectedCount\} 项/);
     const exit = sliceSource(
       pageSource,
-      'const exitSelectMode = () => {',
-      'const toggleSelected = (task: SyncedTask) => {',
+      'const exitSelectMode = useCallback(() => {',
+      'const toggleSelected = useCallback((task: SyncedTask) => {',
     );
     expect(exit).toMatch(/setSelectMode\(false\)/);
     expect(exit).toMatch(/setSelection\(new Set\(\)\)/);
@@ -235,5 +248,69 @@ describe('feedback and return paths', () => {
     expect(pageSource).toMatch(/className="tt-composer-cancel"/);
     expect(pageSource).toMatch(/取消移动/);
     expect(pageSource).toMatch(/aria-label="返回任务列表"/);
+  });
+});
+
+describe('page shell and long list budget', () => {
+  it('keeps the shared topbar and moves search, filters and sort into a page toolbar', () => {
+    expect(pageSource).toContain('<div className="tt-toolbar"');
+    expect(pageSource).not.toContain('tt-appbar');
+    expect(pageSource).toContain('aria-label="打开清单列表"');
+    expect(pageSource).toContain('aria-label="筛选与排序"');
+    expect(pageSource).toContain('aria-label="任务状态筛选"');
+    // 工具栏在列表之前，搜索框在行之前。
+    const toolbar = pageSource.indexOf('className="tt-toolbar"');
+    expect(toolbar).toBeGreaterThan(-1);
+    expect(toolbar).toBeLessThan(pageSource.indexOf('className="tt-sheet"'));
+  });
+
+  it('only scrolls the sheet and keeps the FAB inside the page', () => {
+    const css = normalizeCss(tasksCss);
+    expect(css).toContain('.mobile-shell.view-tasks .mobile-topbar { display: flex;');
+    const sheet = cssRule(css, '.tt-page .tt-sheet');
+    expect(sheet).toMatch(/flex: 1 1 auto;/);
+    expect(sheet).toMatch(/min-height: 0;/);
+    expect(sheet).toMatch(/overflow-y: auto;/);
+    expect(sheet).toMatch(/padding: 2px 0 84px;/);
+    const fab = cssRule(css, '.tt-page .tt-fab');
+    expect(fab).toMatch(/position: absolute;/);
+    expect(fab).toMatch(/bottom: 16px;/);
+    const rowMain = cssRule(css, '.tt-row .tt-row-main');
+    expect(rowMain).toMatch(/min-height: 44px;/);
+  });
+
+  it('memoizes the page and the rows and keeps row props stable', () => {
+    expect(pageSource).toContain('export const TickTickTaskPage = memo(function TickTickTaskPage(');
+    expect(pageSource).toContain('const TaskRow = memo(function TaskRow(');
+    expect(pageSource).toContain('onOpen={handleOpenTask}');
+    expect(pageSource).toContain('onMoveRequest={handleMoveRequest}');
+    expect(pageSource).toContain('onEnterSelectMode={enterSelectMode}');
+    expect(pageSource).not.toContain('onOpen={(task) => {');
+  });
+
+  it('renders long lists 120 rows at a time without dropping loaded tasks', () => {
+    expect(pageSource).toContain('const TASK_RENDER_BATCH = 120;');
+    expect(pageSource).toContain('renderableIds.has(node.id)');
+    expect(pageSource).toContain('setRenderLimit((current) => current + TASK_RENDER_BATCH)');
+    expect(pageSource).toContain('显示更多（还有 {remainingBatchCount} 项）');
+  });
+
+  it('sorts through the shared ordering helper instead of mutating in render', () => {
+    expect(pageSource).toContain('orderSyncedTaskForest(group.tasks, sortMode)');
+    expect(pageSource).not.toMatch(/\.sort\(/);
+    expect(pageSource).toContain('aria-label="排序方式"');
+  });
+
+  it('keeps project rename and delete available inside the drawer', () => {
+    expect(pageSource).toContain('aria-label="清单名称"');
+    expect(pageSource).toContain('void onUpdateProject(project');
+    expect(pageSource).toContain('void onDeleteProject(project)');
+    expect(pageSource).toContain('确认删除');
+  });
+
+  it('trims the toolbar and row padding on 360px screens', () => {
+    const css = normalizeCss(tasksCss);
+    expect(css).toContain('@media (max-width: 379px)');
+    expect(css).toContain('.tt-tool-button span');
   });
 });

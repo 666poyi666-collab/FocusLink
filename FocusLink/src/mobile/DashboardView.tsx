@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from 'react';
 import { CalendarDays, Play, X } from 'lucide-react';
 import type { DayLedgerAnalytics, DayLedgerInterval } from '@shared/dayLedgerAnalytics';
 import type { SyncedTask } from '@shared/sync/taskSnapshotProtocol';
@@ -7,18 +7,31 @@ import {
   largestRemainderPercentages,
   type DashboardTaskAllocation,
 } from '@shared/dashboardPresentation';
-import type { CachedBundle } from './cache';
+import {
+  readPendingDeviceSyncBundles,
+  type CachedBundle,
+  type PendingDeviceSyncBundle,
+} from './cache';
 import {
   buildMobileDashboardInRange,
+  mergeMobileDashboardRecords,
   mobileCustomStatsRange,
+  mobileDashboardRecordSyncLabel,
+  mobileDashboardRecordSyncTone,
+  mobileDashboardWeekRange,
   mobileStatsRange,
   mobileTimelineIntervalAt,
   resolveMobileTimelineTasks,
   selectMobileDashboardLedger,
+  summarizeMobileDashboardRecords,
+  type MobileDashboardBundleRecord,
+  type MobileDashboardRecord,
+  type MobileDashboardSyncSummary,
   type MobileStatsRange,
   type MobileTimelineTaskDetail,
 } from './dashboardModel';
 import { formatDurationText, SessionLedger } from './SessionLedger';
+import './dashboard-v2.css';
 
 const RANGE_OPTIONS: ReadonlyArray<{ value: MobileStatsRange; label: string }> = [
   { value: 'today', label: '今天' },
@@ -42,6 +55,9 @@ const DAY_PERIODS = [
 /** 今天时段轨道：每 6 小时一条竖线 + 五个整点标签。 */
 const HOUR_RULES = [0, 6, 12, 18, 24] as const;
 const HOUR_LABELS = ['00:00', '06:00', '12:00', '18:00', '24:00'] as const;
+/** 24 小时时间轴的刻度是固定结构，放到模块级别避免每次渲染重新造数组。 */
+const HOUR_TICKS = Array.from({ length: 25 }, (_, hour) => hour);
+const LANE_KINDS = ['focus', 'pause', 'gap'] as const;
 
 interface HourSlot {
   key: string;
@@ -49,6 +65,18 @@ interface HourSlot {
   left: number;
   width: number;
   label: string;
+  startLabel: string;
+  durationLabel: string;
+}
+
+interface RecentSessionRow {
+  key: string;
+  startedAt: number;
+  title: string;
+  durationMs: number;
+  origin: MobileDashboardRecord['origin'];
+  syncLabel: string;
+  syncTone: string;
 }
 
 interface DashboardViewProps {
@@ -63,7 +91,7 @@ interface DashboardViewProps {
   onStartFocus?: () => void;
 }
 
-export function DashboardView({
+export const DashboardView = memo(function DashboardView({
   records,
   ready,
   configured,
@@ -78,6 +106,31 @@ export function DashboardView({
   const [customStart, setCustomStart] = useState(() => dayKey(defaultBounds.start));
   const [customEnd, setCustomEnd] = useState(() => dayKey(defaultBounds.end - 1));
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [pendingRecords, setPendingRecords] = useState<readonly PendingDeviceSyncBundle[]>([]);
+
+  // 本机队列存在 IndexedDB 里，进页面时异步读一次；读失败只影响本机来源，不挡住云端统计。
+  useEffect(() => {
+    let cancelled = false;
+    void readPendingDeviceSyncBundles()
+      .then((rows) => {
+        if (!cancelled) setPendingRecords(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setPendingRecords([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [records]);
+
+  const mergedRecords = useMemo(
+    () => mergeMobileDashboardRecords(records, pendingRecords),
+    [pendingRecords, records],
+  );
+  const syncSummary = useMemo(
+    () => summarizeMobileDashboardRecords(mergedRecords),
+    [mergedRecords],
+  );
   const customBounds = useMemo(
     () => mobileCustomStatsRange(customStart, customEnd),
     [customEnd, customStart],
@@ -88,13 +141,37 @@ export function DashboardView({
     [customBounds, defaultBounds, range, referenceNow],
   );
   const rangeAnalytics = useMemo(
-    () => buildMobileDashboardInRange(records, bounds, referenceNow),
-    [bounds, records, referenceNow],
+    () => buildMobileDashboardInRange(mergedRecords, bounds, referenceNow),
+    [bounds, mergedRecords, referenceNow],
   );
   // 趋势固定看最近 7 天：无论当前范围是「今天」还是「近 30 天」，这条都是同一张周视图。
   const weeklyAnalytics = useMemo(
-    () => buildMobileDashboardInRange(records, mobileStatsRange('7d', referenceNow), referenceNow),
-    [records, referenceNow],
+    () =>
+      buildMobileDashboardInRange(
+        mergedRecords,
+        mobileStatsRange('7d', referenceNow),
+        referenceNow,
+      ),
+    [mergedRecords, referenceNow],
+  );
+  // 本周 KPI 用自然周（周一到周日），和滚动 7 天趋势分开。
+  const weekAnalytics = useMemo(
+    () =>
+      buildMobileDashboardInRange(
+        mergedRecords,
+        mobileDashboardWeekRange(referenceNow),
+        referenceNow,
+      ),
+    [mergedRecords, referenceNow],
+  );
+  const todayAnalytics = useMemo(
+    () =>
+      buildMobileDashboardInRange(
+        mergedRecords,
+        mobileStatsRange('today', referenceNow),
+        referenceNow,
+      ),
+    [mergedRecords, referenceNow],
   );
   const selectedLedger = useMemo(
     () => selectMobileDashboardLedger(rangeAnalytics.dayLedgers, selectedDate),
@@ -104,15 +181,17 @@ export function DashboardView({
     () =>
       selectedDate && selectedLedger
         ? buildMobileDashboardInRange(
-            records,
+            mergedRecords,
             { start: selectedLedger.dayStartedAt, end: selectedLedger.dayEndedAt },
             referenceNow,
           )
         : rangeAnalytics,
-    [records, referenceNow, rangeAnalytics, selectedDate, selectedLedger],
+    [mergedRecords, rangeAnalytics, referenceNow, selectedDate, selectedLedger],
   );
   const dashboardFocus = analytics.totals.focusMs + analytics.totals.estimatedFocusMs;
   const dashboardPause = analytics.totals.pauseMs + analytics.totals.estimatedPauseMs;
+  const weekFocusMs = weekAnalytics.totals.focusMs + weekAnalytics.totals.estimatedFocusMs;
+  const todayFocusMs = todayAnalytics.totals.focusMs + todayAnalytics.totals.estimatedFocusMs;
   const [focusRate, pauseRate, gapRate] = largestRemainderPercentages([
     dashboardFocus,
     dashboardPause,
@@ -124,11 +203,15 @@ export function DashboardView({
     [analytics.tasks, dashboardFocus],
   );
   const hasFocusData = dashboardFocus > 0 || dashboardPause > 0 || analytics.activeDays > 0;
-  const visibleBounds =
-    selectedDate && selectedLedger
-      ? { start: selectedLedger.dayStartedAt, end: selectedLedger.dayEndedAt }
-      : bounds;
-  const visibleRecords = records.filter((record) => sessionOverlaps(record, visibleBounds));
+  const visibleStart = selectedDate && selectedLedger ? selectedLedger.dayStartedAt : bounds.start;
+  const visibleEnd = selectedDate && selectedLedger ? selectedLedger.dayEndedAt : bounds.end;
+  const visibleRecords = useMemo(
+    () =>
+      mergedRecords.filter((record) =>
+        sessionOverlaps(record, { start: visibleStart, end: visibleEnd }),
+      ),
+    [mergedRecords, visibleEnd, visibleStart],
+  );
   const finishedRecords = useMemo(
     () =>
       visibleRecords
@@ -140,16 +223,11 @@ export function DashboardView({
     [visibleRecords],
   );
   const sessionCount = finishedRecords.length;
-  const averageFocus = sessionCount > 0 ? Math.round(dashboardFocus / sessionCount) : 0;
-  const longestFocus = finishedRecords.reduce(
-    (longest, record) => Math.max(longest, Math.max(0, record.bundle.session.activeElapsedMs)),
-    0,
-  );
   // 连续专注天数：从今天（今天还没专注就从昨天）往回数，遇到没专注的日期停下。
   // 只数本机已有账本，不猜、不补，避免把没开应用的日子算成连续。
   const focusStreak = useMemo(() => {
     const focusedDays = new Set<string>();
-    for (const record of records) {
+    for (const record of mergedRecords) {
       const session = record.bundle.session;
       if (session.status !== 'finished') continue;
       if (Math.max(0, session.activeElapsedMs) <= 0) continue;
@@ -164,17 +242,76 @@ export function DashboardView({
       cursor = shiftDayKey(cursor, -1);
     }
     return streak;
-  }, [records, referenceNow]);
-  const recentSessions = finishedRecords.slice(0, 6).map((record) => ({
-    key: record.entityId,
-    startedAt: record.bundle.session.startedAt,
-    title: sessionTitle(record),
-    durationMs: Math.max(0, record.bundle.session.activeElapsedMs),
-  }));
+  }, [mergedRecords, referenceNow]);
+  const recentSessions = useMemo<RecentSessionRow[]>(
+    () =>
+      finishedRecords.slice(0, 6).map((record) => ({
+        key: record.cacheKey,
+        startedAt: record.bundle.session.startedAt,
+        title: sessionTitle(record),
+        durationMs: Math.max(0, record.bundle.session.activeElapsedMs),
+        origin: record.origin,
+        syncLabel: mobileDashboardRecordSyncLabel(record),
+        syncTone: mobileDashboardRecordSyncTone(record),
+      })),
+    [finishedRecords],
+  );
+  // SessionLedger 是既有云端账本组件，只读 entityId/bundle/版本号；本机记录补 0 版本参与展示。
+  const sessionLedgerRecords = useMemo<CachedBundle[]>(
+    () =>
+      visibleRecords.map((record) => ({
+        entityId: record.entityId,
+        revision: record.revision,
+        changeSeq: record.changeSeq,
+        sourceDeviceId: record.sourceDeviceId ?? 'local',
+        bundle: record.bundle,
+      })),
+    [visibleRecords],
+  );
   const scopeLabel =
     selectedDate && selectedLedger
       ? formatFullDate(selectedLedger.date)
       : formatRangeLabel(bounds.start, bounds.end, range);
+
+  const todayHourSlots = useMemo(
+    () => hourSlotsOf(todayAnalytics.dayLedgers.at(-1)),
+    [todayAnalytics],
+  );
+  const todayKey = dayKey(referenceNow);
+  const todaySessionCount = useMemo(
+    () =>
+      mergedRecords.filter(
+        (record) =>
+          record.bundle.session.status === 'finished' &&
+          dayKey(record.bundle.session.startedAt) === todayKey,
+      ).length,
+    [mergedRecords, todayKey],
+  );
+  const includesToday =
+    bounds.start <= todayAnalytics.range.start && bounds.end > todayAnalytics.range.start;
+  const scopeDay = selectedDate && selectedLedger ? selectedLedger.date : null;
+  const activityTitle = scopeDay
+    ? `${formatMonthDay(scopeDay)}做了什么`
+    : range === 'today'
+      ? '今天做了什么'
+      : '做了什么';
+  const activityDetail =
+    includesToday && !scopeDay && range !== 'today'
+      ? `今天 ${todaySessionCount} 段 · ${formatDurationText(todayFocusMs)}`
+      : `${sessionCount} 段 · ${formatDurationText(dashboardFocus)}`;
+  const pauseIntervalCount = useMemo(
+    () =>
+      analytics.dayLedgers.reduce(
+        (total, ledger) => total + ledger.intervals.filter((item) => item.kind === 'pause').length,
+        0,
+      ),
+    [analytics.dayLedgers],
+  );
+  const gapSegmentCount = useMemo(
+    () => analytics.dayLedgers.reduce((total, ledger) => total + ledger.gaps.length, 0),
+    [analytics.dayLedgers],
+  );
+  const allEmpty = mergedRecords.length === 0;
 
   const selectRange = (nextRange: DashboardRangeChoice) => {
     setRange(nextRange);
@@ -193,49 +330,6 @@ export function DashboardView({
     setSelectedDate(null);
   };
 
-  // 今天的时段：只画当天的专注 / 暂停区间；今天没有记录时整块不渲染。
-  const todayAnalytics = useMemo(
-    () =>
-      buildMobileDashboardInRange(records, mobileStatsRange('today', referenceNow), referenceNow),
-    [records, referenceNow],
-  );
-  const todayHourSlots = useMemo(
-    () => hourSlotsOf(todayAnalytics.dayLedgers.at(-1)),
-    [todayAnalytics],
-  );
-
-  // 三个问题必须在折叠区之前就能回答，所以这里先把读数算好：
-  // 「做了什么」= 已结束会话 + 今天的段数/时长；「任务投入」= 任务排行；
-  // 「暂停与空档」= 暂停损耗/次数 + 空档总时长/段数。
-  const todayKey = dayKey(referenceNow);
-  const todaySessionCount = records.filter(
-    (record) =>
-      record.bundle.session.status === 'finished' &&
-      dayKey(record.bundle.session.startedAt) === todayKey,
-  ).length;
-  const todayFocusMs = todayAnalytics.totals.focusMs + todayAnalytics.totals.estimatedFocusMs;
-  // 只有范围真的盖到今天，「做了什么」的副标题才用「今天」口径；否则用本范围口径。
-  const includesToday =
-    bounds.start <= todayAnalytics.range.start && bounds.end > todayAnalytics.range.start;
-  const scopeDay = selectedDate && selectedLedger ? selectedLedger.date : null;
-  const activityTitle = scopeDay
-    ? `${formatMonthDay(scopeDay)}做了什么`
-    : range === 'today'
-      ? '今天做了什么'
-      : '做了什么';
-  const activityDetail =
-    includesToday && !scopeDay && range !== 'today'
-      ? `今天 ${todaySessionCount} 段 · ${formatDurationText(todayFocusMs)}`
-      : `${sessionCount} 段 · ${formatDurationText(dashboardFocus)}`;
-  const pauseIntervalCount = analytics.dayLedgers.reduce(
-    (total, ledger) => total + ledger.intervals.filter((item) => item.kind === 'pause').length,
-    0,
-  );
-  const gapSegmentCount = analytics.dayLedgers.reduce(
-    (total, ledger) => total + ledger.gaps.length,
-    0,
-  );
-
   return (
     <section className="dashboard-view view-surface" aria-labelledby="mobile-dashboard-title">
       {/* 顶栏已经给出「统计」页面标题，这里只保留无障碍名称，避免同一标题重复两次。 */}
@@ -247,7 +341,6 @@ export function DashboardView({
       <div className="dashboard-topbar">
         <p className="dashboard-scope-caption">{formatRangeCaption(bounds, selectedDate)}</p>
         <div className="dashboard-range-shell">
-          {/* 文字分段：无胶囊、无边框，当前项靠字重与 2px 底线标识。 */}
           <div className="dashboard-tabs" role="group" aria-label="统计范围">
             {RANGE_OPTIONS.map((option) => (
               <button
@@ -302,232 +395,286 @@ export function DashboardView({
 
       {!ready ? (
         <DashboardSkeleton />
+      ) : allEmpty ? (
+        <DashboardEmptyState
+          title="还没有任何专注记录"
+          hint="点下面的「开始专注」，今天做了什么、每个任务花了多久都会记在这里。"
+          onStartFocus={onStartFocus}
+        />
+      ) : !hasFocusData ? (
+        <DashboardEmptyState
+          title="这个时间范围里没有结束的专注"
+          hint="换一个范围，或者现在开始一次专注。"
+          onStartFocus={onStartFocus}
+        />
       ) : (
         <>
-          {hasFocusData ? (
-            <>
-              <section className="dashboard-hero" aria-label="有效专注">
-                <p className="dashboard-primary-label">有效专注</p>
-                <strong className="dashboard-primary-value">
-                  {formatDurationText(dashboardFocus)}
-                </strong>
-                <p className="dash-streak" data-active={focusStreak > 0}>
-                  {focusStreak > 0 ? `连续专注 ${focusStreak} 天` : '连续专注 0 天'}
-                  <span className="dash-streak-hint">
-                    {focusStreak > 1 ? '每天都在记，别断' : '今天开始第一段'}
+          {/* 四个 KPI 是手机首屏的结论区：今日、本周、连续天数、今日次数。 */}
+          <div className="dashboard-v2-kpis" role="group" aria-label="专注概览">
+            <div className="dashboard-v2-kpi">
+              <span>今日专注时长</span>
+              <strong>{formatDurationText(todayFocusMs)}</strong>
+            </div>
+            <div className="dashboard-v2-kpi">
+              <span>本周专注时长</span>
+              <strong>{formatDurationText(weekFocusMs)}</strong>
+            </div>
+            <div className="dashboard-v2-kpi">
+              <span>连续专注天数</span>
+              <strong>{`${focusStreak} 天`}</strong>
+            </div>
+            <div className="dashboard-v2-kpi">
+              <span>今日专注次数</span>
+              <strong>{`${todaySessionCount} 次`}</strong>
+            </div>
+          </div>
+
+          {syncSummary.local > 0 && <LocalSyncNotice summary={syncSummary} />}
+
+          <section className="dashboard-band dashboard-trend" aria-labelledby="ledger-days-title">
+            <AnalyticsHeading
+              id="ledger-days-title"
+              kicker="近 7 日趋势"
+              title="每日专注"
+              detail="最近 7 天"
+            />
+            {weekFocusMs > 0 ? (
+              <DailyLedgerTrend
+                ledgers={weeklyAnalytics.dayLedgers}
+                selectedDate={selectedDate}
+                referenceNow={referenceNow}
+                onSelect={(date) => setSelectedDate((current) => (current === date ? null : date))}
+              />
+            ) : (
+              <InlineEmpty>最近 7 天还没有专注记录。</InlineEmpty>
+            )}
+          </section>
+
+          <section
+            className="dashboard-band dashboard-hours"
+            aria-labelledby="dashboard-hours-title"
+          >
+            <div className="dashboard-section-head">
+              <AnalyticsHeading
+                id="dashboard-hours-title"
+                kicker="今日时间轴"
+                title="今天的时段"
+                detail="00:00 – 24:00"
+              />
+              {todayHourSlots.length > 0 && (
+                <p className="dashboard-hours-legend">
+                  <span>
+                    <i className="is-focus" aria-hidden="true" />
+                    专注
+                  </span>
+                  <span>
+                    <i className="is-pause" aria-hidden="true" />
+                    暂停
                   </span>
                 </p>
-              </section>
-
-              <div className="dashboard-summary dash-metrics" aria-label="专注摘要">
-                <div className="dashboard-summary-item">
-                  <strong>{sessionCount}</strong>
-                  <span>专注次数</span>
-                </div>
-                <div className="dashboard-summary-item">
-                  <strong>{formatDurationText(averageFocus)}</strong>
-                  <span>平均时长</span>
-                </div>
-                <div className="dashboard-summary-item">
-                  <strong>{formatDurationText(longestFocus)}</strong>
-                  <span>最长连续</span>
-                </div>
-              </div>
-
-              <section
-                className="dashboard-band dashboard-trend"
-                aria-labelledby="ledger-days-title"
-              >
-                <h3 id="ledger-days-title" className="dashboard-group-label">
-                  每日专注
-                </h3>
-                <DailyLedgerTrend
-                  ledgers={weeklyAnalytics.dayLedgers}
-                  selectedDate={selectedDate}
-                  referenceNow={referenceNow}
-                  onSelect={(date) =>
-                    setSelectedDate((current) => (current === date ? null : date))
-                  }
-                />
-              </section>
-
-              {todayHourSlots.length > 0 && (
-                <section
-                  className="dashboard-band dashboard-hours"
-                  aria-labelledby="dashboard-hours-title"
-                >
-                  <div className="dashboard-section-head">
-                    <h3 id="dashboard-hours-title" className="dashboard-group-label">
-                      今天的时段
-                    </h3>
-                    <p className="dashboard-hours-legend">
-                      <span>
-                        <i className="is-focus" aria-hidden="true" />
-                        专注
-                      </span>
-                      <span>
-                        <i className="is-pause" aria-hidden="true" />
-                        暂停
-                      </span>
-                    </p>
-                  </div>
-                  <div
-                    className="dashboard-hour-map"
-                    role="img"
-                    aria-label={`今天的 24 小时时段：${todayHourSlots.map((slot) => `${slot.kind === 'pause' ? '暂停' : '专注'} ${slot.label}`).join('；')}`}
-                  >
-                    {HOUR_RULES.map((hour) => (
-                      <i
-                        key={hour}
-                        className="dashboard-hour-rule"
-                        style={{ left: `${(hour / 24) * 100}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-                    {todayHourSlots.map((slot) => (
-                      <i
-                        key={slot.key}
-                        className={`dashboard-hour-slot ${slot.kind === 'pause' ? 'is-pause' : 'is-focus'}`}
-                        style={{ left: `${slot.left}%`, width: `${slot.width}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-                  </div>
-                  <div className="dashboard-hour-labels" aria-hidden="true">
-                    {HOUR_LABELS.map((label) => (
-                      <span key={label}>{label}</span>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* 问题一：今天做了什么——按天列出已结束的会话（时间 + 名称 + 时长）。 */}
-              <section
-                className="dashboard-band dashboard-recent"
-                aria-labelledby="dashboard-recent-title"
-              >
-                <AnalyticsHeading
-                  id="dashboard-recent-title"
-                  title={activityTitle}
-                  detail={activityDetail}
-                />
-                <RecentSessions sessions={recentSessions} referenceNow={referenceNow} />
-                {sessionCount > recentSessions.length && (
-                  <p className="analytics-empty">
-                    {`还有 ${sessionCount - recentSessions.length} 段更早的专注，展开页尾「更多明细」可看全部账本。`}
-                  </p>
-                )}
-              </section>
-
-              {/* 问题二：各任务投入多久——100% 构成带 + 按投入从多到少的时长行。 */}
-              <section
-                className="dashboard-band task-allocation-band"
-                aria-labelledby="dashboard-task-allocation-title"
-              >
-                <AnalyticsHeading
-                  id="dashboard-task-allocation-title"
-                  title="任务投入"
-                  detail="按投入从多到少 · 已关联 / 未关联 / 旧记录"
-                />
-                <MobileTaskAllocation allocation={taskAllocation} />
-              </section>
-
-              {/* 问题三：暂停与空档在哪——先给损耗数字，再逐段列出空档起止。 */}
-              <section
-                className="dashboard-band dashboard-pause-gap"
-                aria-labelledby="dashboard-pause-gap-title"
-              >
-                <AnalyticsHeading
-                  id="dashboard-pause-gap-title"
-                  title="暂停与空档"
-                  detail="专注以外的时间去哪了"
-                />
-                <div className="dashboard-summary" aria-label="暂停与空档读数">
-                  <div className="dashboard-summary-item">
-                    <strong>{formatDurationText(dashboardPause)}</strong>
-                    <span>暂停损耗</span>
-                  </div>
-                  <div className="dashboard-summary-item">
-                    <strong>{`${pauseIntervalCount} 次`}</strong>
-                    <span>暂停次数</span>
-                  </div>
-                  <div className="dashboard-summary-item">
-                    <strong>{formatDurationText(analytics.totals.gapMs)}</strong>
-                    <span>空档时长</span>
-                  </div>
-                </div>
-                <p className="dashboard-ledger-caption">
-                  {`本范围共 ${gapSegmentCount} 段空档：两轮专注之间既没计时也没暂停的时间；没开应用、睡觉的时间不算空档。`}
-                </p>
-              </section>
-
-              <GapLedger ledger={selectedLedger} />
-              <MobileTimeBudget
-                focusRate={focusRate}
-                pauseRate={pauseRate}
-                gapRate={gapRate}
-                estimated={analytics.estimated}
-              />
-            </>
-          ) : (
-            <div className="dashboard-empty" role="status">
-              <p>
-                {records.length === 0
-                  ? '还没有任何专注记录。点下面的「开始专注」，今天做了什么、每个任务花了多久都会记在这里。'
-                  : '这个时间范围里没有结束的专注。换一个范围，或者现在开始一次专注。'}
-              </p>
-              {onStartFocus && (
-                <button type="button" className="m-button-primary" onClick={onStartFocus}>
-                  <Play aria-hidden="true" />
-                  <span>开始专注</span>
-                </button>
               )}
             </div>
-          )}
+            {todayHourSlots.length > 0 ? (
+              <>
+                <div
+                  className="dashboard-hour-map"
+                  role="group"
+                  aria-label={`今天的 24 小时时段：${todayHourSlots.map((slot) => `${slot.kind === 'pause' ? '暂停' : '专注'} ${slot.startLabel} 起 ${slot.durationLabel}`).join('；')}`}
+                >
+                  {HOUR_RULES.map((hour) => (
+                    <i
+                      key={hour}
+                      className="dashboard-hour-rule"
+                      style={{ left: `${(hour / 24) * 100}%` }}
+                      aria-hidden="true"
+                    />
+                  ))}
+                  {todayHourSlots.map((slot) => (
+                    <i
+                      key={slot.key}
+                      className={`dashboard-hour-slot ${slot.kind === 'pause' ? 'is-pause' : 'is-focus'}`}
+                      style={{ left: `${slot.left}%`, width: `${slot.width}%` }}
+                      role="img"
+                      aria-label={`${slot.startLabel} 起 ${slot.durationLabel}`}
+                      title={`${slot.startLabel} 起 ${slot.durationLabel}`}
+                    />
+                  ))}
+                </div>
+                <div className="dashboard-hour-labels" aria-hidden="true">
+                  {HOUR_LABELS.map((label) => (
+                    <span key={label}>{label}</span>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <InlineEmpty>今天还没有专注时段。</InlineEmpty>
+            )}
+          </section>
+
+          {/* 问题一：今天做了什么——按天列出已结束的会话（时间 + 名称 + 时长 + 同步状态）。 */}
+          <section
+            className="dashboard-band dashboard-recent"
+            aria-labelledby="dashboard-recent-title"
+          >
+            <AnalyticsHeading
+              id="dashboard-recent-title"
+              kicker="最近记录"
+              title={activityTitle}
+              detail={activityDetail}
+            />
+            <RecentSessions sessions={recentSessions} referenceNow={referenceNow} />
+            {sessionCount > recentSessions.length && (
+              <p className="analytics-empty">
+                {`还有 ${sessionCount - recentSessions.length} 段更早的专注，展开页尾「更多明细」可看全部账本。`}
+              </p>
+            )}
+          </section>
+
+          {/* 任务构成紧随最近记录，保持「今天做了什么 → 任务投入多久」的阅读顺序。 */}
+          <section
+            className="dashboard-band task-allocation-band"
+            aria-labelledby="dashboard-task-allocation-title"
+          >
+            <AnalyticsHeading
+              id="dashboard-task-allocation-title"
+              kicker="任务构成"
+              title="任务投入"
+              detail="按投入从多到少 · 已关联 / 未关联 / 旧记录"
+            />
+            <MobileTaskAllocation allocation={taskAllocation} />
+          </section>
+
+          {/* 问题三：暂停与空档在哪——先给损耗数字，再逐段列出空档起止。 */}
+          <section
+            className="dashboard-band dashboard-pause-gap"
+            aria-labelledby="dashboard-pause-gap-title"
+          >
+            <AnalyticsHeading
+              id="dashboard-pause-gap-title"
+              kicker="时间去向"
+              title="暂停与空档"
+              detail="专注以外的时间去哪了"
+            />
+            <div className="dashboard-summary" aria-label="暂停与空档读数">
+              <div className="dashboard-summary-item">
+                <strong>{formatDurationText(dashboardPause)}</strong>
+                <span>暂停损耗</span>
+              </div>
+              <div className="dashboard-summary-item">
+                <strong>{`${pauseIntervalCount} 次`}</strong>
+                <span>暂停次数</span>
+              </div>
+              <div className="dashboard-summary-item">
+                <strong>{formatDurationText(analytics.totals.gapMs)}</strong>
+                <span>空档时长</span>
+              </div>
+            </div>
+            <p className="dashboard-ledger-caption">
+              {`本范围共 ${gapSegmentCount} 段空档：两轮专注之间既没计时也没暂停的时间；没开应用、睡觉的时间不算空档。`}
+            </p>
+          </section>
+
+          <GapLedger ledger={selectedLedger} />
+          <MobileTimeBudget
+            focusRate={focusRate}
+            pauseRate={pauseRate}
+            gapRate={gapRate}
+            estimated={analytics.estimated}
+          />
 
           {/* 三块结论已在折叠区之前；这里只留逐日时间轴与逐条账本。 */}
-          {hasFocusData && (
-            <details id="dashboard-details" className="dashboard-more">
-              <summary className="dashboard-more-summary">
-                <span>更多明细</span>
-                <span className="dashboard-more-hint">24 小时时间轴 / 逐条账本</span>
-              </summary>
-              <div className="dashboard-more-body">
-                {selectedDate && selectedLedger && (
-                  <SelectedDaySummary
-                    ledger={selectedLedger}
-                    onClear={() => setSelectedDate(null)}
-                  />
-                )}
-                <DayLedgerTimeline
-                  key={selectedLedger?.date ?? 'no-ledger'}
-                  ledger={selectedLedger}
-                  records={records}
-                  tasks={tasks}
-                />
-                <SessionLedger
-                  records={visibleRecords}
-                  ready={ready}
-                  configured={configured}
-                  lastSyncAt={lastSyncAt}
-                  cursor={cursor}
-                  showSummary={false}
-                  scopeLabel={scopeLabel}
-                />
-              </div>
-            </details>
-          )}
+          <details id="dashboard-details" className="dashboard-more">
+            <summary className="dashboard-more-summary">
+              <span>更多明细</span>
+              <span className="dashboard-more-hint">24 小时时间轴 / 逐条账本</span>
+            </summary>
+            <div className="dashboard-more-body">
+              {selectedDate && selectedLedger && (
+                <SelectedDaySummary ledger={selectedLedger} onClear={() => setSelectedDate(null)} />
+              )}
+              <DayLedgerTimeline
+                key={selectedLedger?.date ?? 'no-ledger'}
+                ledger={selectedLedger}
+                records={mergedRecords}
+                tasks={tasks}
+              />
+              <SessionLedger
+                records={sessionLedgerRecords}
+                ready={ready}
+                configured={configured}
+                lastSyncAt={lastSyncAt}
+                cursor={cursor}
+                showSummary={false}
+                scopeLabel={scopeLabel}
+              />
+            </div>
+          </details>
         </>
       )}
     </section>
   );
+});
+
+function DashboardEmptyState({
+  title,
+  hint,
+  onStartFocus,
+}: {
+  title: string;
+  hint: string;
+  onStartFocus: (() => void) | undefined;
+}) {
+  return (
+    <div className="dashboard-empty dashboard-v2-empty" role="status">
+      <p className="dashboard-v2-empty-title">{title}</p>
+      <p className="dashboard-v2-empty-hint">{hint}</p>
+      {onStartFocus && (
+        <button type="button" className="m-button-primary" onClick={onStartFocus}>
+          <Play aria-hidden="true" />
+          <span>开始专注</span>
+        </button>
+      )}
+    </div>
+  );
 }
 
-function AnalyticsHeading({ id, title, detail }: { id: string; title: string; detail: string }) {
+/** 一行紧凑占位，避免没有数据的板块留出一整块空白。 */
+function InlineEmpty({ children }: { children: string }) {
+  return <p className="dashboard-v2-inline-empty">{children}</p>;
+}
+
+function LocalSyncNotice({ summary }: { summary: MobileDashboardSyncSummary }) {
   return (
-    <header className="analytics-heading">
-      <h3 id={id}>{title}</h3>
-      <span>{detail}</span>
+    <div className="dashboard-v2-sync" role="status" aria-label="本机记录同步状态">
+      <strong>{`本机 ${summary.local} 段`}</strong>
+      {summary.pending > 0 && <span data-sync="pending">{`未同步 ${summary.pending}`}</span>}
+      {summary.uploading > 0 && <span data-sync="uploading">{`上传中 ${summary.uploading}`}</span>}
+      {summary.retry > 0 && <span data-sync="retry">{`待重试 ${summary.retry}`}</span>}
+      {summary.conflict > 0 && <span data-sync="conflict">{`同步冲突 ${summary.conflict}`}</span>}
+      {summary.rejected > 0 && <span data-sync="rejected">{`同步失败 ${summary.rejected}`}</span>}
+      <small>这些记录已计入统计，但它们只在本机，没有同步到云端。</small>
+    </div>
+  );
+}
+
+function AnalyticsHeading({
+  id,
+  title,
+  detail,
+  kicker,
+}: {
+  id: string;
+  title: string;
+  detail: string;
+  kicker?: string;
+}) {
+  return (
+    <header className="analytics-heading dashboard-v2-heading">
+      <div className="dashboard-v2-heading-main">
+        {kicker && <span className="dashboard-v2-kicker">{kicker}</span>}
+        <h3 id={id}>{title}</h3>
+      </div>
+      <span className="dashboard-v2-heading-detail">{detail}</span>
     </header>
   );
 }
@@ -595,6 +742,8 @@ function hourSlotsOf(ledger: DayLedgerAnalytics | undefined): HourSlot[] {
       left: ((interval.startedAt - ledger.dayStartedAt) / span) * 100,
       width: Math.max(0.3, (interval.durationMs / span) * 100),
       label: `${formatClock(interval.startedAt)}–${formatClock(interval.endedAt)}`,
+      startLabel: formatClock(interval.startedAt),
+      durationLabel: formatDurationText(interval.durationMs, { seconds: true }),
     });
   }
   return slots;
@@ -604,21 +753,24 @@ function RecentSessions({
   sessions,
   referenceNow,
 }: {
-  sessions: ReadonlyArray<{ key: string; startedAt: number; title: string; durationMs: number }>;
+  sessions: readonly RecentSessionRow[];
   referenceNow: number;
 }) {
-  if (sessions.length === 0) {
-    return <p className="analytics-empty">这个范围还没有已结束的专注。</p>;
-  }
-  const groups: Array<{ label: string; rows: typeof sessions }> = [];
-  for (const session of sessions) {
-    const label = sessionDayLabel(session.startedAt, referenceNow);
-    const current = groups.at(-1);
-    if (current && current.label === label) {
-      current.rows = [...current.rows, session];
-    } else {
-      groups.push({ label, rows: [session] });
+  const groups = useMemo(() => {
+    const result: Array<{ label: string; rows: RecentSessionRow[] }> = [];
+    for (const session of sessions) {
+      const label = sessionDayLabel(session.startedAt, referenceNow);
+      const current = result.at(-1);
+      if (current && current.label === label) {
+        current.rows.push(session);
+      } else {
+        result.push({ label, rows: [session] });
+      }
     }
+    return result;
+  }, [referenceNow, sessions]);
+  if (sessions.length === 0) {
+    return <InlineEmpty>这个范围还没有已结束的专注。</InlineEmpty>;
   }
   return (
     <div className="dashboard-recent-list">
@@ -634,6 +786,13 @@ function RecentSessions({
                 {formatClock(session.startedAt)}
               </time>
               <strong className="dashboard-recent-title">{session.title}</strong>
+              <span
+                className="dashboard-v2-sync-badge"
+                data-sync={session.syncTone}
+                data-origin={session.origin}
+              >
+                {session.syncLabel}
+              </span>
               <span className="dashboard-recent-duration">
                 {formatDurationText(session.durationMs, { seconds: true })}
               </span>
@@ -651,21 +810,34 @@ function DayLedgerTimeline({
   tasks,
 }: {
   ledger: DayLedgerAnalytics | undefined;
-  records: readonly CachedBundle[];
+  records: readonly MobileDashboardBundleRecord[];
   tasks: readonly SyncedTask[] | null;
 }) {
   const [selectedIntervalKey, setSelectedIntervalKey] = useState<string | null>(null);
-  const intervalEntries = (ledger?.intervals ?? []).map((interval) => {
-    const details = resolveMobileTimelineTasks(interval, records, tasks);
-    return {
-      interval,
-      details,
-      key: timelineIntervalKey(interval),
-      label: `${intervalLabel(interval)}；${details
-        .map((detail) => `${detail.title}（${timelineTaskStateLabel(detail.state)}）`)
-        .join('、')}`,
-    };
-  });
+  const intervalEntries = useMemo(
+    () =>
+      (ledger?.intervals ?? []).map((interval) => {
+        const details = resolveMobileTimelineTasks(interval, records, tasks);
+        return {
+          interval,
+          details,
+          key: timelineIntervalKey(interval),
+          label: `${intervalLabel(interval)}；${details
+            .map((detail) => `${detail.title}（${timelineTaskStateLabel(detail.state)}）`)
+            .join('、')}`,
+        };
+      }),
+    [ledger, records, tasks],
+  );
+  const laneEntries = useMemo(
+    () =>
+      LANE_KINDS.map((kind) => {
+        const entries = intervalEntries.filter((entry) => entry.interval.kind === kind);
+        const totalMs = entries.reduce((total, entry) => total + entry.interval.durationMs, 0);
+        return { kind, entries, totalMs };
+      }),
+    [intervalEntries],
+  );
   const span = ledger ? Math.max(1, ledger.dayEndedAt - ledger.dayStartedAt) : 1;
   const observation =
     ledger?.observationStartedAt === null || ledger?.observationStartedAt === undefined
@@ -674,7 +846,6 @@ function DayLedgerTimeline({
   const timelineLabel = ledger
     ? `${ledger.date} 全天时间轴，00:00 至 24:00 完整统计；${ledger.intervals.map(intervalLabel).join('；') || observation}`
     : '尚无共享日账本数据';
-  const hourTicks = Array.from({ length: 25 }, (_, hour) => hour);
   const nowPosition = ledger?.isToday
     ? Math.min(100, Math.max(0, ((ledger.observationEndedAt - ledger.dayStartedAt) / span) * 100))
     : null;
@@ -699,7 +870,7 @@ function DayLedgerTimeline({
                 ))}
               </div>
               <div className="mobile-day-map-axis" aria-hidden="true">
-                {hourTicks.map((hour) => (
+                {HOUR_TICKS.map((hour) => (
                   <span
                     key={hour}
                     className={hour % 6 === 0 ? 'major' : hour % 2 === 0 ? 'labelled' : ''}
@@ -710,60 +881,53 @@ function DayLedgerTimeline({
                 ))}
               </div>
               <div className="mobile-day-map-grid" aria-hidden="true">
-                {hourTicks.slice(0, 24).map((hour) => (
+                {HOUR_TICKS.slice(0, 24).map((hour) => (
                   <i key={hour} className={hour < 7 || hour >= 22 ? 'night' : 'day'} />
                 ))}
               </div>
-              {(['focus', 'pause', 'gap'] as const).map((kind) => {
-                const entries = intervalEntries.filter((entry) => entry.interval.kind === kind);
-                const totalMs = entries.reduce(
-                  (total, entry) => total + entry.interval.durationMs,
-                  0,
-                );
-                return (
-                  <div className={`mobile-day-lane ${kind}`} key={kind}>
-                    <span className="mobile-day-lane-label">
-                      <strong>
-                        {kind === 'focus' ? '专注' : kind === 'pause' ? '暂停' : '空档'}
-                      </strong>
-                      <small>{formatLaneDuration(totalMs)}</small>
-                    </span>
-                    {/* 车道条带是下方「时间段明细入口」按钮列表的指针快捷方式；对辅助技术隐藏，
-                        避免暴露一个没有名称、无法聚焦却可点击的区域。 */}
-                    <div
-                      className="mobile-day-lane-track"
-                      aria-hidden="true"
-                      onClick={(event) =>
-                        selectTimelineIntervalAt(
-                          event,
-                          entries,
-                          ledger.dayStartedAt,
-                          span,
-                          setSelectedIntervalKey,
-                        )
-                      }
-                    >
-                      {entries.map(({ interval, key, label }) => {
-                        const width = (interval.durationMs / span) * 100;
-                        return (
-                          <span
-                            key={key}
-                            className={`ledger-interval ${interval.kind} ${selectedIntervalKey === key ? 'is-selected' : ''}`}
-                            title={label}
-                            aria-hidden="true"
-                            style={{
-                              left: `${((interval.startedAt - ledger.dayStartedAt) / span) * 100}%`,
-                              width: `${Math.max(0.22, width)}%`,
-                            }}
-                          >
-                            {width >= 5 && <small>{formatClock(interval.startedAt)}</small>}
-                          </span>
-                        );
-                      })}
-                    </div>
+              {laneEntries.map(({ kind, entries, totalMs }) => (
+                <div className={`mobile-day-lane ${kind}`} key={kind}>
+                  <span className="mobile-day-lane-label">
+                    <strong>
+                      {kind === 'focus' ? '专注' : kind === 'pause' ? '暂停' : '空档'}
+                    </strong>
+                    <small>{formatLaneDuration(totalMs)}</small>
+                  </span>
+                  {/* 车道条带是下方「时间段明细入口」按钮列表的指针快捷方式；对辅助技术隐藏，
+                      避免暴露一个没有名称、无法聚焦却可点击的区域。 */}
+                  <div
+                    className="mobile-day-lane-track"
+                    aria-hidden="true"
+                    onClick={(event) =>
+                      selectTimelineIntervalAt(
+                        event,
+                        entries,
+                        ledger.dayStartedAt,
+                        span,
+                        setSelectedIntervalKey,
+                      )
+                    }
+                  >
+                    {entries.map(({ interval, key, label }) => {
+                      const width = (interval.durationMs / span) * 100;
+                      return (
+                        <span
+                          key={key}
+                          className={`ledger-interval ${interval.kind} ${selectedIntervalKey === key ? 'is-selected' : ''}`}
+                          title={label}
+                          aria-hidden="true"
+                          style={{
+                            left: `${((interval.startedAt - ledger.dayStartedAt) / span) * 100}%`,
+                            width: `${Math.max(0.22, width)}%`,
+                          }}
+                        >
+                          {width >= 5 && <small>{formatClock(interval.startedAt)}</small>}
+                        </span>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                </div>
+              ))}
               {nowPosition !== null && (
                 <div className="mobile-day-now-layer" aria-hidden="true">
                   <i className="mobile-day-now" style={{ left: `${nowPosition}%` }}>
@@ -813,7 +977,7 @@ function DayLedgerTimeline({
           </div>
         </div>
       ) : (
-        <p className="analytics-empty">尚无共享日账本数据。</p>
+        <InlineEmpty>尚无共享日账本数据。</InlineEmpty>
       )}
       <p className="dashboard-ledger-caption">
         每格 1 小时；专注、暂停、空档共用 00:00–24:00 比例，夜间底色不计入空档。
@@ -986,7 +1150,7 @@ function GapLedger({ ledger }: { ledger: DayLedgerAnalytics | undefined }) {
 
 function MobileTaskAllocation({ allocation }: { allocation: DashboardTaskAllocation }) {
   if (allocation.items.length === 0) {
-    return <p className="analytics-empty">这个范围还没有可归类的任务投入。</p>;
+    return <InlineEmpty>这个范围还没有可归类的任务投入。</InlineEmpty>;
   }
   return (
     <div className="mobile-task-allocation">
@@ -1086,17 +1250,20 @@ function intervalLabel(interval: DayLedgerInterval): string {
   return `${kind} ${formatClock(interval.startedAt)}–${formatClock(interval.endedAt)}，${formatDurationText(interval.durationMs)}`;
 }
 
-function sessionOverlaps(record: CachedBundle, bounds: { start: number; end: number }): boolean {
+function sessionOverlaps(
+  record: MobileDashboardBundleRecord,
+  bounds: { start: number; end: number },
+): boolean {
   const { session } = record.bundle;
   const end = session.endedAt ?? session.startedAt + Math.max(1, session.wallElapsedMs);
   return session.startedAt < bounds.end && end > bounds.start;
 }
 
-function sessionSortKey(session: CachedBundle['bundle']['session']): number {
+function sessionSortKey(session: MobileDashboardBundleRecord['bundle']['session']): number {
   return session.endedAt ?? session.startedAt + Math.max(1, session.wallElapsedMs);
 }
 
-function sessionTitle(record: CachedBundle): string {
+function sessionTitle(record: MobileDashboardBundleRecord): string {
   const { session, segments } = record.bundle;
   const title =
     session.defaultTaskTitle ??

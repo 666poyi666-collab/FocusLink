@@ -307,24 +307,29 @@ describe('mobile task browser model', () => {
       new URL('../src/mobile/MobileApp.tsx', import.meta.url),
       'utf8',
     );
+    // v1.11.7：两个回调从内联箭头提成了 useCallback 稳定引用（否则常驻任务页的 memo 失效），
+    // 语义断言不变：选中只改选中态与标题草稿，开始才切回专注页。
     expect(
       containsNormalized(
         appSource,
-        `onSelect={(task) => {
+        `const handleTaskSelect = useCallback((task: SyncedTask) => {
                   setSelectedTaskId(task.id);
                   setTitleDraft(task.title);
-                }}`,
+                }, []);`,
       ),
     ).toBe(true);
     expect(
       containsNormalized(
         appSource,
-        `onStart={(task) => {
+        `const handleTaskStart = useCallback(
+                (task: SyncedTask) => {
                   setSelectedTaskId(task.id);
                   setTitleDraft(task.title);
                   setActiveView('focus');`,
       ),
     ).toBe(true);
+    expect(containsNormalized(appSource, 'onSelect={handleTaskSelect}')).toBe(true);
+    expect(containsNormalized(appSource, 'onStart={handleTaskStart}')).toBe(true);
   });
 
   it('uses one FocusLink task disclosure instead of the old select plus browse row', () => {

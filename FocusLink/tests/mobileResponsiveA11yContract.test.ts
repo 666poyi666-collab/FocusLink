@@ -426,7 +426,8 @@ describe('mobile responsive and accessibility review contract', () => {
     expect(navigation).toContain('<nav className="app-navigation" aria-label="主要功能">');
     expect(navigation).toContain("aria-current={activeView === item.id ? 'page' : undefined}");
     expect(navigation).toContain('<Icon aria-hidden="true" />');
-    expect(appSource).toContain('<main className="mobile-main">');
+    expect(appSource).toContain('className="mobile-main"');
+    expect(appSource).toContain('ref={mainRef}');
     expect(consoleSource).toContain('aria-labelledby="focus-console-title"');
     expect(consoleSource).toContain('aria-label="本轮三时间"');
     expect(consoleSource).toContain('aria-label="多端状态"');

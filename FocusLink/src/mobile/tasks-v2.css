@@ -1,0 +1,569 @@
+/* 任务页 v2：与移动端外壳共用品牌头，页面内部只保留一个滚动区。
+ * 本文件由 TickTickTaskPage.tsx 顶部导入，可能先于 mobile.css 生效，
+ * 所以覆盖 mobile.css 的规则都额外加 body 提高特异度，不依赖加载顺序。 */
+
+/* ---------- 1. 外壳：任务视图不再隐藏品牌头，也不再有双层滚动 ---------- */
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks .mobile-topbar {
+  display: flex;
+  border-bottom: 0.5px solid var(--tt-hairline);
+}
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks .mobile-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 0 var(--m-nav-space);
+  overflow: hidden;
+}
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks .mobile-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks .mobile-view-pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+html[data-runtime='mobile-focus'] body .mobile-shell.view-tasks .mobile-view-pane[hidden] {
+  display: none !important;
+}
+
+/* ---------- 2. 页面：工具栏固定，列表唯一滚动 ---------- */
+
+html[data-runtime='mobile-focus'] body .tt-page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding-top: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--tt-sheet);
+  overflow: hidden;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px 10px;
+  border-bottom: 0.5px solid var(--tt-hairline);
+  background: var(--tt-sheet);
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar[data-select-mode='true'] {
+  padding: 8px 16px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar-scope {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-scope-name {
+  overflow: hidden;
+  color: var(--tt-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] body .tt-scope-meta {
+  flex: 0 0 auto;
+  color: var(--tt-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar-batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar-batch .tt-scope-name {
+  flex: 1 1 auto;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 搜索框在工具栏里加高到 48，仍然沿用原来的角色与 aria 标记。 */
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-search {
+  height: 48px;
+  margin: 0;
+  padding: 0 4px 0 12px;
+  border-radius: 12px;
+  background: var(--tt-bg);
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-search-input {
+  height: 48px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-search-clear {
+  width: 44px;
+  height: 44px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-filter-row {
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-chip {
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 22px;
+  font-size: 13px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar .tt-chip-count {
+  font-size: 12px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-toolbar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-tool-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--tt-bg);
+  color: var(--tt-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+html[data-runtime='mobile-focus'] body .tt-tool-button svg {
+  width: 18px;
+  height: 18px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-tool-button:active {
+  background: var(--tt-hairline);
+}
+
+/* ---------- 3. 列表：唯一滚动容器，底部给 FAB / 批量条留安全内边距 ---------- */
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 2px 0 84px;
+  border-radius: 0;
+  background: var(--tt-sheet);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page[data-select-mode='true'] .tt-sheet {
+  padding-bottom: calc(180px + var(--fl-edge-bottom));
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-group {
+  margin: 0;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-group + .tt-group {
+  margin-top: 8px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-group-title {
+  margin: 0;
+  padding: 14px 18px 6px;
+  color: var(--tt-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-group-rows {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--tt-sheet);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row-shell + .tt-row-shell {
+  border-top: 0.5px solid var(--tt-hairline);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row {
+  min-height: 52px;
+  background: var(--tt-sheet);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row-shell:first-child .tt-row {
+  border-radius: 0;
+}
+
+/* 标题按钮也要有 44 的可点高度，否则只有文字那一小块能点。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-row-main {
+  align-items: center;
+  min-height: 44px;
+}
+
+/* 行内复选框保持 22 的视觉尺寸，用透明伪元素把可点区域撑到 44。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check::after {
+  position: absolute;
+  inset: -11px;
+  border-radius: 50%;
+  content: '';
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check::before {
+  position: absolute;
+  inset: 11px;
+  border: 1.5px solid var(--tt-muted);
+  border-radius: 5px;
+  background: none;
+  content: '';
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-tone='high']::before {
+  border-color: var(--tt-red);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-tone='medium']::before {
+  border-color: var(--tt-orange);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-tone='low']::before {
+  border-color: var(--tt-priority-low);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-checked='true'],
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-checked='true']:active {
+  border-color: transparent;
+  background: none;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check[data-checked='true']::before {
+  border-color: transparent;
+  background: var(--tt-muted);
+}
+
+html[data-runtime='mobile-focus']
+  body
+  .tt-page
+  .tt-row
+  .tt-check.tt-select-mark[data-checked='true']::before {
+  border-color: transparent;
+  background: var(--tt-accent);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-check svg {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-disclosure {
+  width: 44px;
+  height: 44px;
+  margin: 0 -8px 0 -6px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-row .tt-disclosure-space {
+  width: 44px;
+  height: 44px;
+  margin: 0 -8px 0 -6px;
+}
+
+/* 空态与统计页一致：标题 + 说明 + 主操作按钮，不再是大字居中裸文本。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 16px 0;
+  padding: 24px 20px 22px;
+  border: 0.5px solid var(--tt-hairline);
+  border-radius: 16px;
+  background: var(--tt-sheet);
+  color: var(--tt-text);
+  text-align: left;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-empty-title {
+  margin: 0;
+  color: var(--tt-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-empty-hint {
+  margin: 0 !important;
+  color: var(--tt-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  opacity: 1;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-empty-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 8px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--tt-accent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* 超过 120 项时只画前 120 项；这里显式补下一批，不丢任何已加载数据。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-more {
+  display: flex;
+  justify-content: center;
+  padding: 16px 16px 8px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-more-action {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0.5px solid var(--tt-hairline);
+  border-radius: 22px;
+  background: var(--tt-bg);
+  color: var(--tt-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* FAB 固定在任务页内部（导航栏上方），不再 fixed 贴住底部导航。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-fab {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 30;
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tt-accent);
+  color: #fff;
+  box-shadow: 0 6px 18px rgb(var(--app-accent, 97 127 222) / 0.28);
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-fab svg {
+  width: 26px;
+  height: 26px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-page .tt-fab:active {
+  transform: scale(0.96);
+}
+
+/* ---------- 4. 排序入口与清单管理 ---------- */
+
+html[data-runtime='mobile-focus'] body .tt-menu .tt-menu-label {
+  margin: 10px 0 6px;
+  color: var(--tt-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-menu .tt-menu-sort {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-menu .tt-menu-sort-item {
+  flex: 1 1 0;
+  width: auto;
+  min-height: 44px;
+  border: 0.5px solid var(--tt-hairline);
+  border-radius: 12px;
+  background: var(--tt-bg);
+  color: var(--tt-secondary);
+  font: inherit;
+  font-size: 13px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-menu .tt-menu-sort-item[data-active='true'] {
+  border-color: transparent;
+  background: rgb(var(--app-accent, 97 127 222) / 0.12);
+  color: var(--tt-accent);
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus'] body .tt-drawer-project {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] body .tt-drawer-project .tt-drawer-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] body .tt-drawer-project .tt-drawer-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] body .tt-drawer-edit,
+html[data-runtime='mobile-focus'] body .tt-drawer-delete {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--tt-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+html[data-runtime='mobile-focus'] body .tt-drawer-delete[data-confirm='true'] {
+  color: var(--tt-red);
+  font-weight: 700;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--tt-bg);
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-input {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--tt-hairline);
+  border-radius: 10px;
+  background: var(--tt-sheet);
+  color: var(--tt-text);
+  font: inherit;
+  font-size: 16px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-save,
+html[data-runtime='mobile-focus'] body .tt-project-cancel {
+  flex: 1 1 0;
+  min-height: 44px;
+  border: 0;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-save {
+  background: var(--tt-accent);
+  color: #fff;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-save:disabled {
+  opacity: 0.5;
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-cancel {
+  border: 1px solid var(--tt-hairline);
+  background: none;
+  color: var(--tt-secondary);
+}
+
+html[data-runtime='mobile-focus'] body .tt-project-error {
+  margin: 6px 0 0;
+  color: var(--tt-red);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* 批量条与撤销条仍然浮在列表上方，给列表底部让出空间。 */
+html[data-runtime='mobile-focus'] body .tt-page .tt-batch {
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+/* 窄屏（360 左右）把工具栏按钮收成图标，避免横向溢出。 */
+@media (max-width: 379px) {
+  html[data-runtime='mobile-focus'] body .tt-toolbar .tt-tool-button span {
+    display: none;
+  }
+
+  html[data-runtime='mobile-focus'] body .tt-page .tt-row {
+    padding-right: 12px;
+  }
+}

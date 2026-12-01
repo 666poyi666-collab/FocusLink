@@ -8734,46 +8734,11 @@ html[data-runtime='mobile-focus'] .tt-row-meta:empty {
   display: none;
 }
 
-/* ===== 视图切换过渡（v1.11.1）：合成器交叉淡入，主线程只换内容 ===== */
-html[data-runtime='mobile-focus'] .mobile-workspace {
-  view-transition-name: mobile-workspace;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  ::view-transition-old(mobile-workspace) {
-    animation: fl-vt-out 140ms cubic-bezier(0.4, 0, 0.2, 1) both;
-  }
-
-  ::view-transition-new(mobile-workspace) {
-    animation: fl-vt-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-}
-
-@keyframes fl-vt-out {
-  to {
-    opacity: 0;
-    transform: translate3d(0, -6px, 0);
-  }
-}
-
-@keyframes fl-vt-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none;
-  }
-}
+/* ===== 视图切换（v1.11.7）：瞬时切换，不做任何整页动画 =====
+ * v1.11.1 在这里给 .mobile-workspace 挂了 view-transition-name，靠 View Transitions
+ * 做整屏交叉淡入。实测（412×915、DPR 2.625）每次切页 finished 要 266–303ms：
+ * 合成器要把整屏栅格化两次，手机上读起来就是「卡一下、又在重新加载」。
+ * 标签栏切页本来就该像系统标签页一样立刻换，所以快照与缓动全部删除。
+ * 内容进入的观感交给各页面自己用 ≤120ms 的透明度变化处理，不再动整棵子树。 */
 
 /* ===== END SECTION: TASKS-TICKTICK ===== */

@@ -8,6 +8,11 @@ const mobileAppSource = fs.readFileSync(
   'utf8',
 );
 
+const shellStatusSource = fs.readFileSync(
+  path.join(process.cwd(), 'src', 'mobile', 'MobileShellStatus.tsx'),
+  'utf8',
+);
+
 describe('mobile live connection lifecycle', () => {
   it('cancels the foreground long poll whenever the app or document becomes inactive', () => {
     expect(
@@ -68,7 +73,12 @@ describe('mobile live connection lifecycle', () => {
     expect(mobileAppSource).toContain('resolveMobileLiveLifecycleAction({');
     expect(mobileAppSource).toContain('if (!failure.retryable) return;');
     expect(mobileAppSource).toContain('setLiveConnectionNotice(');
-    expect(mobileAppSource).toContain('liveConnectionNotice ?? connectionTitle(liveConnection)');
+
+    // 药丸的文案在 v1.11.7 拆进了 MobileShellStatus：根组件只负责把两个来源传下去，
+    // 组件内部才决定「有提示就用提示，否则用连接状态词」。
+    expect(mobileAppSource).toContain('syncDetail={liveConnectionNotice ?? syncActivity.detail}');
+    expect(mobileAppSource).toContain('connectionLabel={connectionTitle(liveConnection)}');
+    expect(shellStatusSource).toContain('syncDetail ?? connectionLabel');
     expect(mobileAppSource).toContain('connectionNotice={liveConnectionNotice}');
     expect(mobileAppSource).not.toContain('实时连接中断 · 自动重试中');
   });

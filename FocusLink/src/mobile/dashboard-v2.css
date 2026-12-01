@@ -1,0 +1,541 @@
+/* 统计页 2.0：手机首屏先给结论，再给趋势和明细。
+ * 这一层只覆盖 mobile.css 的旧观感，业务结构仍由 DashboardView.tsx 决定。
+ * 所有选择器都带 html[data-runtime='mobile-focus']，并与 mobile.css 同特异性，
+ * 由 Vite 保证本文件后加载，从而稳定覆盖旧规则。 */
+
+/* ---------- 范围 chip：横向滑动，单个触控高度不低于 44px ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 10px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-topbar .dashboard-scope-caption {
+  flex: 1 1 100%;
+  max-width: 100%;
+  margin: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-topbar .dashboard-range-shell {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 0;
+  background: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid rgb(var(--app-border) / 0.55);
+  border-radius: 999px;
+  background: rgb(var(--app-surface));
+  color: var(--m-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button::after {
+  display: none;
+  content: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button.is-active,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button[aria-pressed='true'] {
+  border-color: rgb(var(--app-accent) / 0.42);
+  background: rgb(var(--app-accent) / 0.12);
+  color: var(--m-accent);
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- 4 个 KPI 磁贴：360 宽下 2×2，数值不折行 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpi {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 78px;
+  padding: 12px;
+  border: 1px solid rgb(var(--app-border) / 0.55);
+  border-radius: 14px;
+  background: rgb(var(--app-surface));
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpi > span {
+  color: var(--m-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpi > strong {
+  overflow: hidden;
+  color: var(--m-text);
+  font-family: var(--font-number);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 本机队列提示：只在有本机记录时出现，状态词和颜色一一对应。 */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--app-warning) / 0.35);
+  border-radius: 12px;
+  background: rgb(var(--app-warning) / 0.08);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > strong {
+  color: var(--m-text);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > span {
+  padding: 3px 7px;
+  border: 1px solid rgb(var(--app-warning) / 0.35);
+  border-radius: 999px;
+  background: rgb(var(--app-surface) / 0.72);
+  color: var(--m-muted);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > span[data-sync='uploading'] {
+  border-color: rgb(var(--app-accent) / 0.35);
+  color: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > span[data-sync='conflict'],
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > span[data-sync='rejected'] {
+  border-color: rgb(var(--app-danger) / 0.4);
+  background: rgb(var(--app-danger) / 0.08);
+  color: rgb(var(--app-danger));
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync > small {
+  flex: 1 1 100%;
+  color: var(--m-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* ---------- 分区标题：kicker + 标题 + 右侧说明，窄屏不挤压 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kicker {
+  color: var(--m-accent);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-main > h3 {
+  margin: 0;
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-detail {
+  flex: 0 1 46%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--m-muted);
+  font-size: 11px;
+  line-height: 15px;
+  text-align: right;
+}
+
+/* 今日时间轴：范围文本必须单行；标题、范围、图例在 360 宽下仍互不挤压。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hours .dashboard-section-head {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-hours
+  .dashboard-section-head
+  > .dashboard-v2-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hours .dashboard-v2-heading-detail {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 15px;
+  letter-spacing: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hours .dashboard-hours-legend {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+/* 没数据时只占一行，不留大白块。 */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-inline-empty {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed rgb(var(--app-border) / 0.55);
+  border-radius: 10px;
+  background: rgb(var(--app-text) / 0.03);
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* ---------- 空态：标题 + 说明 + 主按钮，和任务页同一套节奏 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 28px 18px;
+  border: 1px dashed rgb(var(--app-border) / 0.6);
+  border-radius: 18px;
+  background: rgb(var(--app-surface));
+  text-align: center;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty-title {
+  margin: 0;
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty-hint {
+  max-width: 30ch;
+  margin: 0 auto 8px;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .m-button-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 46px;
+  padding: 0 22px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .m-button-primary svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------- 最近记录：时间 / 标题 / 时长一行，状态徽标单独一行 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'time title duration'
+    'time badge badge';
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 52px;
+  padding: 8px 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-time {
+  grid-area: time;
+  align-self: start;
+  padding-top: 2px;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-title {
+  grid-area: title;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-duration {
+  grid-area: duration;
+  align-self: start;
+  padding-top: 2px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge {
+  grid-area: badge;
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 1px solid rgb(var(--app-border) / 0.5);
+  border-radius: 6px;
+  background: rgb(var(--app-text) / 0.04);
+  color: var(--m-muted);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-sync='pending'],
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-sync='retry'] {
+  border-color: rgb(var(--app-warning) / 0.4);
+  background: rgb(var(--app-warning) / 0.1);
+  color: rgb(var(--app-warning));
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-sync='uploading'] {
+  border-color: rgb(var(--app-accent) / 0.4);
+  background: rgb(var(--app-accent) / 0.08);
+  color: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-sync='conflict'],
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-sync='rejected'] {
+  border-color: rgb(var(--app-danger) / 0.42);
+  background: rgb(var(--app-danger) / 0.09);
+  color: rgb(var(--app-danger));
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-sync-badge[data-origin='local'] {
+  border-style: dashed;
+}
+
+/* 短专注也要看得见：8 分钟在 24 小时轴上只有 0.58%，用 4px 兜底。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hour-slot {
+  min-width: 4px;
+  border-radius: 2px;
+}
+
+/* 7 日趋势：补一条通栏基线，空白日不再只剩 8px 短线。 */
+html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend {
+  position: relative;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 22px;
+  left: 0;
+  z-index: 0;
+  height: 1px;
+  background: rgb(var(--app-border) / 0.55);
+  pointer-events: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend > button {
+  position: relative;
+  z-index: 1;
+}
+
+/* 今天的高亮只铺在基线上方，避免遮住通栏灰线。 */
+html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend > button.is-today {
+  background: linear-gradient(to top, transparent 22px, rgb(var(--app-accent) / 0.08) 22px);
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .daily-ledger-trend
+  > button.is-empty
+  .daily-ledger-bar
+  > i.focus {
+  display: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-bar > i.focus {
+  width: 28px;
+  max-width: 34px;
+  border-radius: 6px 6px 2px 2px;
+}
+
+/* 360 宽：状态徽标和标题都不换行，避免把时间列挤歪。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-row {
+  min-width: 0;
+}
+
+/* 页面最后一行与底部导航之间至少留 24px（导航自身间距之外再加 10px）。 */
+html[data-runtime='mobile-focus'] .dashboard-view {
+  padding-bottom: 10px;
+}
+
+/* ---------- 窄屏适配：轴标签、图例、摘要都保持可读 ---------- */
+
+@media (max-width: 379px) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpi {
+    min-height: 74px;
+    padding: 10px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpi > strong {
+    font-size: 18px;
+    line-height: 24px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend {
+    gap: 4px;
+    height: 116px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend > button > small {
+    font-size: 10px;
+    line-height: 14px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-bar > i.focus {
+    width: 16px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hour-labels {
+    font-size: 10px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-summary {
+    gap: 6px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-summary-item > strong {
+    font-size: 17px;
+    line-height: 22px;
+  }
+
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-recent-row {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    gap: 2px 6px;
+  }
+}
+
+/* 平板和桌面宽屏把 4 个 KPI 摊成一行，手机端仍保持 2×2。 */
+@media (min-width: 720px) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* 深色主题下只调整半透明底色，文字色继续跟随 --app-*。 */
+html[data-runtime='mobile-focus'].dark .dashboard-view .dashboard-tabs > button {
+  background: rgb(var(--app-surface) / 0.72);
+}
+
+html[data-runtime='mobile-focus'].dark .dashboard-view .dashboard-v2-kpi {
+  background: rgb(var(--app-surface) / 0.72);
+}
+
+html[data-runtime='mobile-focus'].dark .dashboard-view .dashboard-v2-empty {
+  background: rgb(var(--app-surface) / 0.72);
+}
+
+html[data-runtime='mobile-focus'].dark .dashboard-view .dashboard-v2-sync > span {
+  background: rgb(var(--app-surface) / 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button {
+    transition: none;
+  }
+}

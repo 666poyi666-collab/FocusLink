@@ -1,4 +1,7 @@
+import './tasks-v2.css';
 import {
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -6,14 +9,24 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { ChevronLeft, ChevronRight, ListTree, MoreVertical, Plus, Search, X } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ListTree,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import type { SyncedTask, SyncedTaskProject } from '@shared/sync/taskSnapshotProtocol';
 import {
   ALL_PROJECTS,
   filterSyncedTaskForest,
   groupSyncedTaskForest,
+  orderSyncedTaskForest,
   type SyncedTaskGroup,
   type SyncedTaskTreeNode,
+  type TaskSortMode,
 } from './taskBrowserModel';
 import { TASK_COMPLETION_UNDO_MS } from './localTaskCompletions';
 
@@ -25,6 +38,16 @@ const NODE_COLLAPSE_MS = 220;
 
 /** 长按进入批量选择的阈值；必须大于滑动判定的 8px 抖动。 */
 const LONG_PRESS_MS = 480;
+
+/** 排序入口只改呈现顺序，不改父子层级。 */
+const SORT_OPTIONS: readonly { value: TaskSortMode; label: string }[] = [
+  { value: 'default', label: '默认' },
+  { value: 'due', label: '到期' },
+  { value: 'priority', label: '优先级' },
+];
+
+/** 大列表按 120 项一批逐步渲染；只限制这一次画多少，数据本身一个都不丢。 */
+const TASK_RENDER_BATCH = 120;
 
 /**
  * 滴答清单移动端任务页复刻（结构 / 交互 / 视觉）。
@@ -47,7 +70,7 @@ interface TickTickTaskPageProps {
   onStart: (task: SyncedTask) => void;
   onCreate?: (title: string, projectId: string | null) => Promise<void>;
   onCreateProject?: (name: string) => Promise<string | void>;
-  /** 清单改名/配色由调用方保留，本页暂不暴露入口。 */
+  /** 清单改名与删除：页面内做小表单和二次确认，不依赖 WebView 原生 confirm。 */
   onUpdateProject?: (
     project: SyncedTaskProject,
     input: { name?: string; color?: string | null },
@@ -160,7 +183,8 @@ interface RowProps {
 }
 
 /** 滴答清单式滑动：右滑完成、左滑移到清单；纵向滑动仍然交还给页面滚动。 */
-function TaskRow({
+// 行组件单独 memo：父级每秒 tick 或页内其它状态变化时，没变的行不重新渲染。
+const TaskRow = memo(function TaskRow({
   node,
   depth,
   collapsed,
@@ -394,9 +418,9 @@ function TaskRow({
       </div>
     </li>
   );
-}
+});
 
-export function TickTickTaskPage({
+export const TickTickTaskPage = memo(function TickTickTaskPage({
   tasks,
   projects,
   selectedTaskId,
@@ -409,6 +433,8 @@ export function TickTickTaskPage({
   onStart,
   onCreate,
   onCreateProject,
+  onUpdateProject,
+  onDeleteProject,
   onMoveTask,
   onToggleComplete,
   completionStates,
@@ -426,10 +452,19 @@ export function TickTickTaskPage({
   const [draft, setDraft] = useState('');
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [projectDraft, setProjectDraft] = useState('');
+  // 清单改名/删除放进抽屉里做页内确认，避免 WebView 原生 confirm 打断页面状态。
+  const [projectEditId, setProjectEditId] = useState<string | null>(null);
+  const [projectEditName, setProjectEditName] = useState('');
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [projectDeleteConfirmId, setProjectDeleteConfirmId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS);
+  const [sortMode, setSortMode] = useState<TaskSortMode>('default');
+  // 当前这批已经画到第几项；切换搜索/状态/清单/排序时回到第一批。
+  const [renderLimit, setRenderLimit] = useState(TASK_RENDER_BATCH);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [moveTaskId, setMoveTaskId] = useState<string | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
@@ -572,12 +607,18 @@ export function TickTickTaskPage({
       ),
     [displayTasks, projects, showCompleted, trimmedQuery],
   );
+  // 排序只重排组内森林，分组本身与父子层级都不动。
+  const orderedGroups = useMemo<SyncedTaskGroup[]>(
+    () =>
+      groups.map((group) => ({ ...group, tasks: orderSyncedTaskForest(group.tasks, sortMode) })),
+    [groups, sortMode],
+  );
   const activeGroups = useMemo(
     () =>
       projectFilter === ALL_PROJECTS
-        ? groups
-        : groups.filter((group) => group.projectId === projectFilter),
-    [groups, projectFilter],
+        ? orderedGroups
+        : orderedGroups.filter((group) => group.projectId === projectFilter),
+    [orderedGroups, projectFilter],
   );
   /** 当前可见（含搜索过滤、折叠之后）的任务 id：批量选择的合法范围。 */
   const visibleTaskIds = useMemo(
@@ -588,6 +629,25 @@ export function TickTickTaskPage({
       ),
     [activeGroups, collapsed],
   );
+  // 只画前 renderLimit 个可见节点；折叠起来的子任务不占名额，展开后再按需补画。
+  const renderableIds = useMemo(() => {
+    const ids = new Set<string>();
+    const visit = (nodes: readonly SyncedTaskTreeNode[]) => {
+      for (const node of nodes) {
+        if (ids.size >= renderLimit) return;
+        ids.add(node.id);
+        if (!collapsed.has(node.id)) visit(node.children);
+      }
+    };
+    visit(activeGroups.flatMap((group) => group.tasks));
+    return ids;
+  }, [activeGroups, collapsed, renderLimit]);
+  const remainingBatchCount = visibleTaskIds.length - renderableIds.size;
+  const hasMoreTasks = remainingBatchCount > 0;
+  // 搜索、状态、清单、排序任意一个变化，都从第一批重新开始画。
+  useEffect(() => {
+    setRenderLimit(TASK_RENDER_BATCH);
+  }, [projectFilter, query, showCompleted, sortMode]);
   // 不再按 isCompleted 过滤：已完成列表里同样要能批量删除/移动。
   const selectedTasks = useMemo(() => {
     if (selection.size === 0) return [] as SyncedTask[];
@@ -635,14 +695,14 @@ export function TickTickTaskPage({
   );
   const headline = projectFilter === ALL_PROJECTS ? '所有任务' : listTitle(projectFilter, projects);
 
-  const toggleCollapsed = (id: string) => {
+  const toggleCollapsed = useCallback((id: string) => {
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const applyPatch = (patch: {
     title?: string;
@@ -677,88 +737,97 @@ export function TickTickTaskPage({
       .finally(() => setEditBusy(false));
   };
 
-  const clearTimers = (taskId: string) => {
+  const clearTimers = useCallback((taskId: string) => {
     const hold = holdTimers.current.get(taskId);
     if (hold !== undefined) window.clearTimeout(hold);
     holdTimers.current.delete(taskId);
     const exit = exitTimers.current.get(taskId);
     if (exit !== undefined) window.clearTimeout(exit);
     exitTimers.current.delete(taskId);
-  };
+  }, []);
 
-  const dropHeld = (taskId: string) =>
-    setHeldCompletions((current) => {
-      if (current[taskId] === undefined) return current;
-      const next = { ...current };
-      delete next[taskId];
-      return next;
-    });
+  const dropHeld = useCallback(
+    (taskId: string) =>
+      setHeldCompletions((current) => {
+        if (current[taskId] === undefined) return current;
+        const next = { ...current };
+        delete next[taskId];
+        return next;
+      }),
+    [],
+  );
 
   // 撤销窗口结束后先标记退出（触发收拢动画），动画结束再真正移出列表。
-  const scheduleCollapse = (taskId: string) => {
-    clearTimers(taskId);
-    const hold = window.setTimeout(() => {
-      holdTimers.current.delete(taskId);
-      // 同步失败：撤销不再成立，勾选态回到未完成，行留在原位并显示失败状态。
-      if (completionStatesRef.current?.[taskId] === 'failed') {
-        dropHeld(taskId);
-        return;
-      }
-      setHeldCompletions((current) =>
-        current[taskId] === undefined
-          ? current
-          : { ...current, [taskId]: { ...current[taskId], phase: 'exiting' } },
-      );
-      const exit = window.setTimeout(() => {
-        exitTimers.current.delete(taskId);
-        dropHeld(taskId);
-      }, NODE_COLLAPSE_MS);
-      exitTimers.current.set(taskId, exit);
-    }, TASK_COMPLETION_UNDO_MS);
-    holdTimers.current.set(taskId, hold);
-  };
+  const scheduleCollapse = useCallback(
+    (taskId: string) => {
+      clearTimers(taskId);
+      const hold = window.setTimeout(() => {
+        holdTimers.current.delete(taskId);
+        // 同步失败：撤销不再成立，勾选态回到未完成，行留在原位并显示失败状态。
+        if (completionStatesRef.current?.[taskId] === 'failed') {
+          dropHeld(taskId);
+          return;
+        }
+        setHeldCompletions((current) =>
+          current[taskId] === undefined
+            ? current
+            : { ...current, [taskId]: { ...current[taskId], phase: 'exiting' } },
+        );
+        const exit = window.setTimeout(() => {
+          exitTimers.current.delete(taskId);
+          dropHeld(taskId);
+        }, NODE_COLLAPSE_MS);
+        exitTimers.current.set(taskId, exit);
+      }, TASK_COMPLETION_UNDO_MS);
+      holdTimers.current.set(taskId, hold);
+    },
+    [clearTimers, dropHeld],
+  );
 
   /**
    * 勾选不再串行等待网络：先给出行内反馈，本机保存成功后回调立刻返回。
    * 失败只影响这一行，不阻断其他行的连续勾选。
    */
-  const setTaskCompleted = (task: SyncedTask, completed: boolean) => {
-    if (!onToggleComplete) return;
-    const now = Date.now();
-    setError(null);
-    setRowErrors((current) => {
-      if (current[task.id] === undefined) return current;
-      const next = { ...current };
-      delete next[task.id];
-      return next;
-    });
-    if (completed) {
-      setHeldCompletions((current) => ({
-        ...current,
-        [task.id]: { completedAt: now, phase: 'held' },
-      }));
-      scheduleCollapse(task.id);
-    } else {
-      clearTimers(task.id);
-      dropHeld(task.id);
-    }
-    void onToggleComplete(task, completed).catch((reason: unknown) => {
-      const message = reason instanceof Error ? reason.message : String(reason);
+  const setTaskCompleted = useCallback(
+    (task: SyncedTask, completed: boolean) => {
+      if (!onToggleComplete) return;
+      const completedAt = Date.now();
+      setError(null);
+      setRowErrors((current) => {
+        if (current[task.id] === undefined) return current;
+        const next = { ...current };
+        delete next[task.id];
+        return next;
+      });
       if (completed) {
+        setHeldCompletions((current) => ({
+          ...current,
+          [task.id]: { completedAt, phase: 'held' },
+        }));
+        scheduleCollapse(task.id);
+      } else {
         clearTimers(task.id);
         dropHeld(task.id);
-        setRowErrors((current) => ({ ...current, [task.id]: message }));
-        return;
       }
-      // 撤销失败：这次完成仍然成立，把勾选状态放回原位，避免它凭空消失。
-      setHeldCompletions((current) => ({
-        ...current,
-        [task.id]: { completedAt: now, phase: 'held' },
-      }));
-      setRowErrors((current) => ({ ...current, [task.id]: message }));
-      scheduleCollapse(task.id);
-    });
-  };
+      void onToggleComplete(task, completed).catch((reason: unknown) => {
+        const message = reason instanceof Error ? reason.message : String(reason);
+        if (completed) {
+          clearTimers(task.id);
+          dropHeld(task.id);
+          setRowErrors((current) => ({ ...current, [task.id]: message }));
+          return;
+        }
+        // 撤销失败：这次完成仍然成立，把勾选状态放回原位，避免它凭空消失。
+        setHeldCompletions((current) => ({
+          ...current,
+          [task.id]: { completedAt, phase: 'held' },
+        }));
+        setRowErrors((current) => ({ ...current, [task.id]: message }));
+        scheduleCollapse(task.id);
+      });
+    },
+    [clearTimers, dropHeld, onToggleComplete, scheduleCollapse],
+  );
 
   const undoableIds = useMemo(
     () =>
@@ -809,11 +878,11 @@ export function TickTickTaskPage({
     }
   };
 
-  const openComposer = () => {
+  const openComposer = useCallback(() => {
     setDraft('');
     setDraftProjectId(projectFilter === ALL_PROJECTS ? null : projectFilter);
     setComposer('task');
-  };
+  }, [projectFilter]);
 
   const submitTask = () => {
     const title = draft.trim();
@@ -847,6 +916,55 @@ export function TickTickTaskPage({
       .finally(() => setBusy(false));
   };
 
+  const beginProjectEdit = (project: SyncedTaskProject) => {
+    setProjectEditId(project.id);
+    setProjectEditName(project.name);
+    setProjectError(null);
+    setProjectDeleteConfirmId(null);
+  };
+
+  const cancelProjectEdit = () => {
+    setProjectEditId(null);
+    setProjectEditName('');
+    setProjectError(null);
+  };
+
+  const submitProjectEdit = () => {
+    const project = projects.find((candidate) => candidate.id === projectEditId);
+    const name = projectEditName.trim();
+    if (!project || !onUpdateProject || !name || projectBusy) return;
+    setProjectBusy(true);
+    setProjectError(null);
+    void onUpdateProject(project, { name })
+      .then(() => {
+        setProjectEditId(null);
+        setProjectEditName('');
+      })
+      .catch((reason: unknown) => {
+        setProjectError(reason instanceof Error ? reason.message : String(reason));
+      })
+      .finally(() => setProjectBusy(false));
+  };
+
+  const requestDeleteProject = (project: SyncedTaskProject) => {
+    if (!onDeleteProject || projectBusy) return;
+    if (projectDeleteConfirmId !== project.id) {
+      setProjectDeleteConfirmId(project.id);
+      return;
+    }
+    setProjectBusy(true);
+    setProjectError(null);
+    void onDeleteProject(project)
+      .then(() => {
+        setProjectDeleteConfirmId(null);
+        if (projectFilter === project.id) setProjectFilter(ALL_PROJECTS);
+      })
+      .catch((reason: unknown) => {
+        setProjectError(reason instanceof Error ? reason.message : String(reason));
+      })
+      .finally(() => setProjectBusy(false));
+  };
+
   const showBatchNotice = (text: string) => {
     setBatchNotice(text);
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
@@ -856,25 +974,25 @@ export function TickTickTaskPage({
     }, 4000);
   };
 
-  const enterSelectMode = (task?: SyncedTask) => {
+  const enterSelectMode = useCallback((task?: SyncedTask) => {
     setSelectMode(true);
     setSelection(task ? new Set([task.id]) : new Set());
     setBatchError(null);
     setBatchConfirmDelete(false);
     setBatchMoveOpen(false);
     setBatchNotice(null);
-  };
+  }, []);
 
   /** 退出批量只清页面状态：正在跑的批量请求不取消、也不阻塞关闭。 */
-  const exitSelectMode = () => {
+  const exitSelectMode = useCallback(() => {
     setSelectMode(false);
     setSelection(new Set());
     setBatchError(null);
     setBatchConfirmDelete(false);
     setBatchMoveOpen(false);
-  };
+  }, []);
 
-  const toggleSelected = (task: SyncedTask) => {
+  const toggleSelected = useCallback((task: SyncedTask) => {
     setBatchError(null);
     setBatchConfirmDelete(false);
     setSelection((current) => {
@@ -883,9 +1001,9 @@ export function TickTickTaskPage({
       else next.add(task.id);
       return next;
     });
-  };
+  }, []);
 
-  const selectAllVisible = () => {
+  const selectAllVisible = useCallback(() => {
     setBatchError(null);
     setBatchConfirmDelete(false);
     setSelection((current) => {
@@ -893,7 +1011,22 @@ export function TickTickTaskPage({
         visibleTaskIds.length > 0 && visibleTaskIds.every((id) => current.has(id));
       return allSelected ? new Set<string>() : new Set(visibleTaskIds);
     });
-  };
+  }, [visibleTaskIds]);
+
+  /** 行打开详情：把父级回调和页内状态收在一个稳定引用里，供 memo 行复用。 */
+  const handleOpenTask = useCallback(
+    (task: SyncedTask) => {
+      setDetailTaskId(task.id);
+      onSelect(task);
+    },
+    [onSelect],
+  );
+
+  /** 左滑移动：错误先清空，再打开移动浮层。 */
+  const handleMoveRequest = useCallback((task: SyncedTask) => {
+    setMoveError(null);
+    setMoveTaskId(task.id);
+  }, []);
 
   /**
    * 批量动作统一入口：busy 期间按钮禁用，但取消/Esc 始终可点；
@@ -992,6 +1125,8 @@ export function TickTickTaskPage({
     // 而不是在每一行里重复父任务名——否则十几行都顶着同一段灰字，比并列更乱。
     let lastAncestorPath: string | null = null;
     return nodes.flatMap((node) => {
+      // 分批渲染：超出本批名额的节点连壳都不建，点「显示更多」再补下一批。
+      if (!renderableIds.has(node.id)) return [];
       const ancestorPath = node.hiddenAncestorTitles?.length
         ? node.hiddenAncestorTitles.join(' › ')
         : null;
@@ -1024,15 +1159,9 @@ export function TickTickTaskPage({
                   depth={node.hiddenAncestorTitles?.length ? Math.max(depth, 1) : depth}
                   collapsed={collapsed.has(node.id)}
                   onToggleCollapse={toggleCollapsed}
-                  onOpen={(task) => {
-                    setDetailTaskId(task.id);
-                    onSelect(task);
-                  }}
+                  onOpen={handleOpenTask}
                   onToggle={setTaskCompleted}
-                  onMoveRequest={(task) => {
-                    setMoveError(null);
-                    setMoveTaskId(task.id);
-                  }}
+                  onMoveRequest={handleMoveRequest}
                   completionState={rowErrors[node.id] ? 'failed' : completionStates?.[node.id]}
                   completionError={rowErrors[node.id]}
                   justCompleted={!showCompleted && heldCompletions[node.id] !== undefined}
@@ -1041,7 +1170,7 @@ export function TickTickTaskPage({
                   selectMode={selectMode}
                   selected={selection.has(node.id)}
                   onSelect={toggleSelected}
-                  onEnterSelectMode={(task) => enterSelectMode(task)}
+                  onEnterSelectMode={enterSelectMode}
                 />
               </ul>
               {node.children.length > 0 && !collapsed.has(node.id)
@@ -1056,113 +1185,128 @@ export function TickTickTaskPage({
 
   return (
     <section className="tt-page" aria-label="任务" data-select-mode={selectMode}>
-      <header className="tt-appbar" data-select-mode={selectMode}>
+      <div className="tt-toolbar" data-select-mode={selectMode}>
         {selectMode ? (
-          <>
-            <button
-              type="button"
-              className="tt-appbar-text"
-              aria-label="退出批量选择"
-              onClick={exitSelectMode}
-            >
-              取消
-            </button>
-            <h1 className="tt-appbar-title">已选 {selectedCount} 项</h1>
-            <button type="button" className="tt-appbar-text" onClick={selectAllVisible}>
+          <div className="tt-toolbar-batch">
+            <span className="tt-scope-name">已选 {selectedCount} 项</span>
+            <button type="button" className="tt-tool-button" onClick={selectAllVisible}>
               {allVisibleSelected ? '取消全选' : '全选'}
             </button>
-          </>
+            <button type="button" className="tt-tool-button" onClick={exitSelectMode}>
+              退出
+            </button>
+          </div>
         ) : (
           <>
-            <button
-              type="button"
-              className="tt-appbar-button"
-              aria-label="打开清单列表"
-              onClick={() => setDrawerOpen(true)}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true" className="tt-hamburger">
-                <path
-                  d="M4 7h16M4 12h16M4 17h11"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-            <h1 className="tt-appbar-title">{headline}</h1>
-            <button
-              type="button"
-              className="tt-appbar-button"
-              aria-label="更多操作"
-              onClick={() => setMenuOpen(true)}
-            >
-              <MoreVertical aria-hidden="true" />
-            </button>
+            <div className="tt-toolbar-scope">
+              <span className="tt-scope-name">{headline}</span>
+              <span className="tt-scope-meta">
+                {showCompleted ? `${statusCounts.done} 项已完成` : `${statusCounts.open} 项待办`}
+              </span>
+            </div>
+            <div className="tt-search" role="search">
+              <Search className="tt-search-icon" aria-hidden="true" />
+              <input
+                className="tt-search-input"
+                type="search"
+                aria-label="搜索任务或标签"
+                placeholder="搜索任务或标签"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setQuery('');
+                }}
+              />
+              {searching ? (
+                <button
+                  type="button"
+                  className="tt-search-clear"
+                  aria-label="清除搜索"
+                  onClick={() => setQuery('')}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            <div className="tt-toolbar-row">
+              <div className="tt-filter-row" role="group" aria-label="任务状态筛选">
+                <button
+                  type="button"
+                  className="tt-chip"
+                  data-active={!showCompleted}
+                  aria-pressed={!showCompleted}
+                  onClick={() => setShowCompleted(false)}
+                >
+                  待办
+                  <span className="tt-chip-count">{statusCounts.open}</span>
+                </button>
+                <button
+                  type="button"
+                  className="tt-chip"
+                  data-active={showCompleted}
+                  aria-pressed={showCompleted}
+                  onClick={() => setShowCompleted(true)}
+                >
+                  已完成
+                  <span className="tt-chip-count">{statusCounts.done}</span>
+                </button>
+              </div>
+              <div className="tt-toolbar-actions">
+                <button
+                  type="button"
+                  className="tt-tool-button"
+                  aria-label="打开清单列表"
+                  onClick={() => setDrawerOpen(true)}
+                >
+                  <ListTree aria-hidden="true" />
+                  <span>清单</span>
+                </button>
+                <button
+                  type="button"
+                  className="tt-tool-button"
+                  aria-label="筛选与排序"
+                  aria-haspopup="dialog"
+                  onClick={() => setMenuOpen(true)}
+                >
+                  <SlidersHorizontal aria-hidden="true" />
+                  <span>筛选</span>
+                </button>
+              </div>
+            </div>
           </>
         )}
-      </header>
+      </div>
 
       <div className="tt-sheet">
-        <div className="tt-search" role="search">
-          <Search className="tt-search-icon" aria-hidden="true" />
-          <input
-            className="tt-search-input"
-            type="search"
-            aria-label="搜索任务或标签"
-            placeholder="搜索任务或标签"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setQuery('');
-            }}
-          />
-          {searching ? (
-            <button
-              type="button"
-              className="tt-search-clear"
-              aria-label="清除搜索"
-              onClick={() => setQuery('')}
-            >
-              <X aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-        <div className="tt-filter-row" role="group" aria-label="任务状态筛选">
-          <button
-            type="button"
-            className="tt-chip"
-            data-active={!showCompleted}
-            aria-pressed={!showCompleted}
-            onClick={() => setShowCompleted(false)}
-          >
-            待办
-            <span className="tt-chip-count">{statusCounts.open}</span>
-          </button>
-          <button
-            type="button"
-            className="tt-chip"
-            data-active={showCompleted}
-            aria-pressed={showCompleted}
-            onClick={() => setShowCompleted(true)}
-          >
-            已完成
-            <span className="tt-chip-count">{statusCounts.done}</span>
-          </button>
-        </div>
         {searchEmpty ? (
           <div className="tt-empty">
-            <p>没有匹配的任务</p>
+            <p className="tt-empty-title">没有匹配的任务</p>
+            <p className="tt-empty-hint">换个关键词，或者清除搜索看看全部任务。</p>
             <button type="button" className="tt-empty-action" onClick={() => setQuery('')}>
               清除搜索
             </button>
           </div>
         ) : activeGroups.length === 0 ? (
           <div className="tt-empty">
-            <p>{showCompleted ? '还没有已完成的任务' : '还没有任务'}</p>
+            <p className="tt-empty-title">{showCompleted ? '还没有已完成的任务' : '还没有任务'}</p>
             <p className="tt-empty-hint">
-              {showCompleted ? '完成一件事之后，它会出现在这里' : '点右下角的加号，写下第一件事'}
+              {showCompleted
+                ? '完成一件事之后，它会出现在这里。'
+                : '写下第一件事，开始专注时就能直接挑它。'}
             </p>
+            {showCompleted ? (
+              <button
+                type="button"
+                className="tt-empty-action"
+                onClick={() => setShowCompleted(false)}
+              >
+                回到待办
+              </button>
+            ) : onCreate ? (
+              <button type="button" className="tt-empty-action" onClick={openComposer}>
+                新建任务
+              </button>
+            ) : null}
           </div>
         ) : (
           activeGroups.map((group) => (
@@ -1177,6 +1321,17 @@ export function TickTickTaskPage({
             </section>
           ))
         )}
+        {hasMoreTasks ? (
+          <div className="tt-more">
+            <button
+              type="button"
+              className="tt-more-action"
+              onClick={() => setRenderLimit((current) => current + TASK_RENDER_BATCH)}
+            >
+              显示更多（还有 {remainingBatchCount} 项）
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {error ? (
@@ -1310,26 +1465,82 @@ export function TickTickTaskPage({
                 (task) => task.projectId === project.id && !task.isCompleted,
               ).length;
               return (
-                <button
-                  type="button"
-                  key={project.id}
-                  className="tt-drawer-item"
-                  data-active={projectFilter === project.id}
-                  onClick={() => {
-                    setProjectFilter(project.id);
-                    setDrawerOpen(false);
-                  }}
-                >
-                  <span
-                    className="tt-drawer-dot"
-                    data-color={project.color ?? undefined}
-                    aria-hidden="true"
-                  />
-                  <span>{project.name}</span>
-                  <span className="tt-drawer-count">{count}</span>
-                </button>
+                <div className="tt-drawer-project" key={project.id}>
+                  <button
+                    type="button"
+                    className="tt-drawer-item"
+                    data-active={projectFilter === project.id}
+                    onClick={() => {
+                      setProjectFilter(project.id);
+                      setDrawerOpen(false);
+                    }}
+                  >
+                    <span
+                      className="tt-drawer-dot"
+                      data-color={project.color ?? undefined}
+                      aria-hidden="true"
+                    />
+                    <span className="tt-drawer-name">{project.name}</span>
+                    <span className="tt-drawer-count">{count}</span>
+                  </button>
+                  {onUpdateProject ? (
+                    <button
+                      type="button"
+                      className="tt-drawer-edit"
+                      aria-label={`重命名清单 ${project.name}`}
+                      onClick={() => beginProjectEdit(project)}
+                    >
+                      改名
+                    </button>
+                  ) : null}
+                  {onDeleteProject ? (
+                    <button
+                      type="button"
+                      className="tt-drawer-delete"
+                      data-confirm={projectDeleteConfirmId === project.id}
+                      aria-label={`删除清单 ${project.name}`}
+                      disabled={projectBusy}
+                      onClick={() => requestDeleteProject(project)}
+                    >
+                      {projectDeleteConfirmId === project.id ? '确认删除' : '删除'}
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
+            {projectEditId ? (
+              <div className="tt-project-editor">
+                <input
+                  className="tt-project-input"
+                  aria-label="清单名称"
+                  value={projectEditName}
+                  disabled={projectBusy}
+                  onChange={(event) => setProjectEditName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') submitProjectEdit();
+                    if (event.key === 'Escape') cancelProjectEdit();
+                  }}
+                />
+                <div className="tt-project-editor-actions">
+                  <button
+                    type="button"
+                    className="tt-project-save"
+                    disabled={projectBusy || projectEditName.trim() === ''}
+                    onClick={submitProjectEdit}
+                  >
+                    {projectBusy ? '保存中…' : '保存'}
+                  </button>
+                  <button type="button" className="tt-project-cancel" onClick={cancelProjectEdit}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {projectError ? (
+              <p className="tt-project-error" role="alert">
+                {projectError}
+              </p>
+            ) : null}
             <button type="button" className="tt-drawer-add" onClick={() => setComposer('project')}>
               <Plus aria-hidden="true" />
               新建清单
@@ -1378,6 +1589,24 @@ export function TickTickTaskPage({
             >
               批量选择
             </button>
+            <p className="tt-menu-label">排序方式</p>
+            <div className="tt-menu-sort" role="group" aria-label="排序方式">
+              {SORT_OPTIONS.map((option) => (
+                <button
+                  type="button"
+                  key={option.value}
+                  className="tt-menu-sort-item"
+                  data-active={sortMode === option.value}
+                  aria-pressed={sortMode === option.value}
+                  onClick={() => {
+                    setSortMode(option.value);
+                    setMenuOpen(false);
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
             <p className="tt-menu-meta">
               本机 · rev {revision}
               {publishedAt
@@ -1786,4 +2015,4 @@ export function TickTickTaskPage({
       {selectedTaskId ? <span className="tt-selected" aria-hidden="true" /> : null}
     </section>
   );
-}
+});

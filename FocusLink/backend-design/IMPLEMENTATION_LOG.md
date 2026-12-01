@@ -1,5 +1,42 @@
 # FocusLink 实施日志
 
+## 2026-12-01 · `FL-UI-20261201-MOBILE-V1117`：移动端切页瞬时、任务页单滚动、统计看板接本机记录（v1.11.7）
+
+**结论**
+
+v1.11.6 的移动端仍是 PC 交互的缩小版：底栏每切一次页都先等 View Transition 快照交叉淡入，任务页顶部叠着外壳品牌头与自绘 `.tt-appbar` 两套 chrome，白色面板只铺到屏幕约 2/3、下面露出灰底，页面外层再套一层滚动。根因是移动端沿用了 PC 的整页过渡与多层外壳，统计看板又只信云端账本，未配对的手机便永远停在空态。本轮把切页改回同步 `setState`，任务页收进外壳的单一滚动容器，统计看板把本机 `pendingBundles` 与云端记录合并。状态：已完成（186 文件 / 1,646 用例全绿；Windows 与小米已安装回读，华为平板本轮不可达）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 改前切页：底栏每次切页走 `document.startViewTransition` + `flushSync`，旧/新页 140ms / 190ms 交叉淡入；412×915 DPR2.625 下 8 次连续切页每次都等 `finished` 266–303ms | `FocusLink/src/mobile/mobile.css:8737`（保留的度量注释）；`FocusLink/src/mobile/useViewTransition.ts`（已删除） | 证据记录 |
+| ② | 改后切页：`changeView = useCallback(...)` 同步 `setActiveView`，无动画回调；切页重置真正滚动的 `.mobile-main.scrollTop` | `FocusLink/src/mobile/MobileApp.tsx:357`、`:366`、`:3271` | 实测 |
+| ③ | 秒表下放：`useLiveNow` 在状态条内部用 `window.setInterval(..., 1_000)` 推进，根组件不再持有秒级状态，常驻任务列表不随跳秒重渲染 | `FocusLink/src/mobile/MobileShellStatus.tsx:14`、`:19`；`FocusLink/src/mobile/MobileApp.tsx:3206` | 实测 |
+| ④ | 任务页单 chrome：页面不再渲染 `.tt-appbar`，只留外壳品牌头；`TickTickTaskPage` 与 `TaskRow` 改 `memo`，选任务/开始专注回调稳定 | `FocusLink/src/mobile/TickTickTaskPage.tsx:187`、`:423`；`FocusLink/src/mobile/MobileApp.tsx:3214`、`:3218`、`:3227` | 实测 |
+| ⑤ | 单滚动：`.tt-page{overflow:hidden}`，`.tt-sheet` 是页内唯一 `overflow-y:auto` 容器（底部留 84px，空态卡同纸面）；FAB `position:absolute; right:16px; bottom:16px`；`@media (max-width:379px)` 收窄行高与内边距 | `FocusLink/src/mobile/tasks-v2.css:54`、`:197`、`:399`、`:561` | 实测 |
+| ⑥ | 列表分批与排序：`TASK_RENDER_BATCH = 120`；`TaskSortMode` / `orderSyncedTaskForest()` 收进任务浏览器模型，切筛选/排序回第一批 | `FocusLink/src/mobile/TickTickTaskPage.tsx:50`；`FocusLink/src/mobile/taskBrowserModel.ts:202`、`:224` | 实测 |
+| ⑦ | 看板合并本机队列：挂载读 `readPendingDeviceSyncBundles()`，`mergeMobileDashboardRecords` 云端优先、按 `entityId` 去重，本机记录取队列 `syncState`；`summarizeMobileDashboardRecords` 出 `local/pending/uploading/retry/conflict/rejected` | `FocusLink/src/mobile/DashboardView.tsx:112`、`:126`；`FocusLink/src/mobile/dashboardModel.ts:128`、`:161`、`:202` | 实测 |
+| ⑧ | 未同步提示：本机记录行标「本机 · 未同步」，页头 `LocalSyncNotice` 显示「本机 N 段 / 未同步 N」，并固定说明「这些记录已计入统计，但它们只在本机，没有同步到云端。」 | `FocusLink/src/mobile/DashboardView.tsx:646`、`:649`、`:650`、`:655`；`FocusLink/src/mobile/dashboardModel.ts:207` | 实测 |
+| ⑨ | 实测：改后 8 次切页 `commit` 0–1ms、`layout` 0、`vt: []`（0 次整页过渡）；DOM 节点空数据 95–153、带 4 段记录时任务页 439，`docWidth` 恒 412；IDB `bundles=0` / `pendingBundles=3` 时看板已渲染完整 KPI 与模块（今日 8分钟 / 本周 8分钟 / 连续 1 天 / 3 次 + 本机 3 段 / 未同步 3） | `FocusLink/.tmp/mp/result.json`（2026-12-01 16:01） | 证据记录 |
+| ⑩ | 测试：`mobileViewTransition.test.ts` 5 例反向契约、`mobileTaskWorkbench.test.ts` 23 例、`mobileDashboardModel.test.ts` 16 例；全量 `npx vitest run tests/` 186 文件 / 1,646 用例全绿 | `FocusLink/tests/mobileViewTransition.test.ts:23`、`FocusLink/tests/mobileTaskWorkbench.test.ts`、`FocusLink/tests/mobileDashboardModel.test.ts` | 证据记录 |
+
+**问题**
+
+P1 切页像整页重载 — 每次切页整屏被栅格化两次，266–303ms 内点按无响应，用户读成「页面重新加载」 — 事实①⑨
+P1 任务页两套顶栏 + 双层滚动 — 两个标题、白面板只铺 2/3 屏、灰底断层，列表与外层滚动互相抢手势 — 事实④⑤
+P1 未配对手机看板空态 — 本机专注已经记账，看板只读云端，用户以为记录丢了 — 事实⑦⑧
+P2 根组件 1Hz 秒表 — 每次跳秒重渲染常驻任务列表，滑动发顿 — 事实③
+P2 任务多时一次性渲染 — 首屏提交时间长，切页卡顿被放大 — 事实⑥
+
+**处置**
+
+切页删除 `useViewTransition.ts` 与 `.mobile-workspace` 的 `view-transition-name`，`changeView` 直接 `setActiveView` 并重置 `.mobile-main.scrollTop`；1Hz 秒表下放到 `MobileSessionChip` / `MobileLiveActivityBar` 内部，根组件不再因跳秒重渲染常驻列表。任务页删掉自绘 `.tt-appbar`，只留外壳品牌头；`.tt-page` 锁外层滚动，页内只留 `.tt-sheet` 一个滚动容器并预留 84px 底部空间，FAB 改页内绝对定位 `right/bottom:16px`；列表按 120 条分批，`TaskRow` 与页面 `memo`，选择任务/开始专注回调提成稳定 `useCallback`，排序与层级合并收进 `taskBrowserModel.ts`。统计看板挂载时读 `readPendingDeviceSyncBundles()`，`mergeMobileDashboardRecords` 云端优先、按 `entityId` 去重，本机记录用队列状态标「本机 · 未同步」等词；`LocalSyncNotice` 显示「本机 N 段 / 未同步 N」，并说明这些记录已计入统计、尚未同步云端。版本元数据同步到 1.11.7：`FocusLink/package.json`、`FocusLink/shared/version.ts`（`release-v1117`）、`FocusLink/android/app/build.gradle`（versionCode 1392）。
+
+**门禁**
+
+全量 `npx vitest run tests/` 186 文件 / 1,646 用例全绿；`mobileViewTransition.test.ts` 5 例反向契约（不含 `startViewTransition` / `flushSync` / `useViewTransition` / `view-transition-name` / `fl-vt-*`，含 `changeView`、`scrollTop`、1Hz 秒表），`mobileTaskWorkbench.test.ts` 23 例，`mobileDashboardModel.test.ts` 16 例；`mobileLiveLifecycle.test.ts`、`mobileSyncFeedback.test.ts`、`mobileResponsiveA11yContract.test.ts` 因状态药丸拆到 `MobileShellStatus` 重指断言（不是删断言）。复现：`node FocusLink/.tmp/mp/run.cjs`（`MP_URL` 加载 `dist-mobile`，`MP_MODE=session` 跑真实专注再截统计页；Electron 壳 `.tmp/mp/main.js`，HTTP 5599 / CDP 9631，viewport 412×915 DPR2.625），输出落在 `FocusLink/.tmp/mp/result.json`。本轮实跑：`format:check` / `lint` / `typecheck` 全 0；`npm test` 1,646 用例全绿；`npm run build:web` 3.97s（`index-wZ67lxwT.js` 634.32 kB）；`npm run dist` exit 0（安装包 125,730,412 B、便携版 125,505,272 B）；`npm run verify:packaged` PASS（便携版 version=1.11.7）；Windows 静默覆盖后 `DisplayVersion=1.11.7`、已装 `FocusLink.exe` `FileVersion=1.11.7`，`smoke:window-visible:launch` 通过（pid 34176、handle 27137842、4,495ms、实例已回收）；小米 `adb install -r` 后 `versionName=1.11.7` / `versionCode=1392`，真机 8 次切页后 `dumpsys gfxinfo` 700 帧中 Janky 22 帧（3.14%）、95th 14ms、99th 29ms；华为平板 `192.168.1.6/7/8/9:5555` 全部 10060 超时，未安装。
+
 ## 2026-11-25 · `FL-UI-20261125-STATS-ONE-PAPER`：统计页中列与右栏并成一张纸（v1.11.6）
 
 **结论**

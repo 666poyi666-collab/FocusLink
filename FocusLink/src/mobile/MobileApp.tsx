@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { APP_VERSION } from '@shared/version';
 
 import { AppNavigation, type MobileView } from './AppNavigation';
-import { useViewTransition } from './useViewTransition';
+import { MobileLiveActivityBar, MobileSessionChip } from './MobileShellStatus';
 import { isMobileForegroundActive } from './backgroundPolicy';
 import { resolveMobileDisplaySnapshot } from './localFocusPresentation';
 import {
@@ -117,9 +117,7 @@ import {
   type MobileConnectionPreferences,
 } from './preferences';
 import {
-  formatClockDuration,
   idleLiveFocusSnapshot as makeIdleSnapshot,
-  projectLiveFocusDurations,
   type LiveConnectionState,
   type LiveFocusSnapshotLike,
 } from './runtimeModel';
@@ -353,13 +351,19 @@ export function MobileApp() {
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [nativeReadinessEpoch, setNativeReadinessEpoch] = useState(0);
   const [activeView, setActiveView] = useState<MobileView>('focus');
-  // 切页走原生 View Transitions：合成器交叉淡入，React 只在回调里换内容，任务页继续常驻。
-  const changeView = useViewTransition(activeView, (next) => setActiveView(next as MobileView));
+  const mainRef = useRef<HTMLElement | null>(null);
+  // 切页瞬时完成：标签栏本来就该立刻换页。v1.11.1 用 View Transitions 做整页快照交叉淡入，
+  // 每次切页要栅格化整屏两次、动画跑到 280ms 才结束，手机上就是「卡一下 + 像在重新加载」。
+  const changeView = useCallback((next: MobileView) => {
+    setActiveView((current) => (current === next ? current : next));
+  }, []);
   // 任务页一旦打开过就常驻，切走只隐藏，避免每次回来都重建列表、丢掉搜索与展开状态。
   const [taskPageMounted, setTaskPageMounted] = useState(false);
   useEffect(() => {
     if (activeView === 'tasks') setTaskPageMounted(true);
-    // 四个页面共用文档滚动：切页立即回到顶部，避免沿用上一页的滚动位置。
+    // 真正的滚动容器是 .mobile-main（overflow-y:auto），窗口本身不滚。
+    // 只 window.scrollTo 等于没做，切页后会沿用上一页的滚动位置。
+    if (mainRef.current) mainRef.current.scrollTop = 0;
     window.scrollTo(0, 0);
   }, [activeView]);
   const [liveSnapshotSource, setLiveSnapshotSource] = useState<LiveSnapshotSource>('none');
@@ -3199,38 +3203,33 @@ export function MobileApp() {
           ? '统计'
           : '设置';
 
-  // 非专注页的活动专注条：规范要求 64px、位于导航上方、只显示任务简称 + 当前时间 + 暂停/继续，
-  // 没有活动会话时完全移除。计时只在可见时按秒推进，页面不可见时不占帧。
-  const [activityNow, setActivityNow] = useState(() => Date.now());
+  // 活动会话条与顶栏药丸各自在组件内部按秒推进（见 MobileShellStatus）。
+  // 根组件只留「有没有活动会话」这个布尔值，跳秒不再重渲染整棵树。
   const activityState = displaySnapshot?.state ?? 'idle';
   const activityActive = activityState === 'running' || activityState === 'paused';
-  const activityVisible = activeView !== 'focus' && activityActive;
-  useEffect(() => {
-    // 顶栏状态点在任何页面都要显示已专注时长，所以只要会话在跑就按秒推进；没有会话时完全不启时器。
-    if (!activityActive) return undefined;
-    setActivityNow(Date.now());
-    const timer = window.setInterval(() => setActivityNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [activityActive]);
-  const liveActivity = useMemo(() => {
-    if (!activityVisible || !displaySnapshot) return null;
-    const durations = projectLiveFocusDurations(displaySnapshot, activityNow);
-    const title = displaySnapshot.title?.trim() || displaySnapshot.taskTitle?.trim() || '自由专注';
-    return { state: activityState, title, elapsedMs: durations.primaryElapsedMs };
-  }, [activityState, activityNow, activityVisible, displaySnapshot]);
-  // 顶栏只保留一个状态点：运行/暂停时显示已专注时长 + 状态词，空闲时显示同步状态。
-  const sessionChip = useMemo(() => {
-    if (!activityActive || !displaySnapshot) return null;
-    const durations = projectLiveFocusDurations(displaySnapshot, activityNow);
-    return {
-      state: activityState,
-      elapsed: formatClockDuration(durations.primaryElapsedMs),
-      label: activityState === 'paused' ? '已暂停' : '专注中',
-    };
-  }, [activityActive, activityNow, activityState, displaySnapshot]);
+  const liveActivityVisible = activeView !== 'focus' && activityActive && displaySnapshot !== null;
+
+  // 任务页与统计页都是 memo 组件，props 一变就整块重渲染。这里把内联箭头函数提成稳定引用，
+  // 否则根组件每次同步轮询/提示变化都会让常驻的任务页白重渲染一遍（列表越长越像卡死）。
+  const handleTaskSelect = useCallback((task: SyncedTask) => {
+    setSelectedTaskId(task.id);
+    setTitleDraft(task.title);
+  }, []);
+  const handleTaskStart = useCallback(
+    (task: SyncedTask) => {
+      setSelectedTaskId(task.id);
+      setTitleDraft(task.title);
+      setActiveView('focus');
+      void handleCommand('start', task, task.title);
+    },
+    [handleCommand],
+  );
+  const openFocusView = useCallback(() => setActiveView('focus'), []);
 
   return (
-    <div className={`mobile-shell view-${activeView}${liveActivity ? ' has-live-activity' : ''}`}>
+    <div
+      className={`mobile-shell view-${activeView}${liveActivityVisible ? ' has-live-activity' : ''}`}
+    >
       <header className="mobile-topbar">
         <div className="brand-lockup">
           <BrandMark />
@@ -3244,64 +3243,32 @@ export function MobileApp() {
           </div>
         </div>
         <div className="mobile-topbar-actions">
-          <button
-            className={`mobile-sync-pill state-${configured ? liveConnection : 'local'}`}
-            type="button"
-            onClick={configured ? handleRetry : () => setConfigOpen(true)}
-            disabled={configured && (pullState === 'pulling' || liveConnection === 'connecting')}
-            title={
-              configured
-                ? (liveConnectionNotice ?? connectionTitle(liveConnection))
-                : '本机模式；点击打开多端同步'
-            }
-            aria-label={
-              sessionChip
-                ? `本次专注 ${sessionChip.elapsed}，${sessionChip.label}；点击打开本机与同步状态`
-                : configured
-                  ? `多端同步：${syncActivity.detail ?? connectionTitle(liveConnection)}，点击刷新`
-                  : '当前为本机模式，点击打开多端同步'
-            }
-          >
-            <span
-              className={`network-dot ${sessionChip || online ? 'online' : 'offline'}`}
-              aria-hidden="true"
-            />
-            {sessionChip ? (
-              <>
-                <span className="mobile-sync-pill-time">{sessionChip.elapsed}</span>
-                <span className="mobile-sync-pill-state">{sessionChip.label}</span>
-              </>
-            ) : (
-              <span>
-                {configured ? (syncActivity.label ?? connectionTitle(liveConnection)) : '本机'}
-              </span>
-            )}
-          </button>
+          <MobileSessionChip
+            snapshot={displaySnapshot}
+            active={activityActive}
+            configured={configured}
+            connectionState={liveConnection}
+            online={online}
+            syncLabel={syncActivity.label}
+            syncDetail={liveConnectionNotice ?? syncActivity.detail}
+            connectionLabel={connectionTitle(liveConnection)}
+            pullBusy={pullState === 'pulling' || liveConnection === 'connecting'}
+            onPress={configured ? () => void handleRetry() : () => setConfigOpen(true)}
+          />
           {/* 顶栏只保留同步状态。设置已有底部导航第四个入口，再放一个齿轮会重复且抢走焦点。 */}
         </div>
       </header>
 
       <div className="app-frame">
-        {liveActivity && (
-          <div className="live-activity-bar" role="status" aria-live="polite">
-            <span className={`live-activity-dot state-${liveActivity.state}`} aria-hidden="true" />
-            <span className="live-activity-label">{liveActivity.title}</span>
-            <span className="live-activity-time">
-              {formatClockDuration(liveActivity.elapsedMs)}
-            </span>
-            <button
-              type="button"
-              disabled={pendingCommand !== null}
-              onClick={() =>
-                void handleCommand(liveActivity.state === 'paused' ? 'resume' : 'pause')
-              }
-            >
-              {liveActivity.state === 'paused' ? '继续' : '暂停'}
-            </button>
-          </div>
-        )}
+        <MobileLiveActivityBar
+          snapshot={displaySnapshot}
+          active={activityActive}
+          visible={liveActivityVisible}
+          pending={pendingCommand !== null}
+          onCommand={(command) => void handleCommand(command)}
+        />
         <AppNavigation activeView={activeView} onChange={changeView} />
-        <main className="mobile-main">
+        <main className="mobile-main" ref={mainRef}>
           {/* 切页不做入场动画：320ms 的淡入 + 位移会被读成"又在重新加载"。
               页面之间应当像系统标签页一样瞬时切换。 */}
           <div className="mobile-workspace" data-view={activeView}>
@@ -3366,16 +3333,8 @@ export function MobileApp() {
                     offlineRuntime === null &&
                     (liveConnection !== 'live' || (liveSnapshot?.state ?? 'idle') === 'idle')
                   }
-                  onSelect={(task) => {
-                    setSelectedTaskId(task.id);
-                    setTitleDraft(task.title);
-                  }}
-                  onStart={(task) => {
-                    setSelectedTaskId(task.id);
-                    setTitleDraft(task.title);
-                    setActiveView('focus');
-                    void handleCommand('start', task, task.title);
-                  }}
+                  onSelect={handleTaskSelect}
+                  onStart={handleTaskStart}
                   onUpdateTask={updateCloudTask}
                   onDeleteTask={deleteCloudTask}
                   onCreate={createCloudTask}
@@ -3396,7 +3355,7 @@ export function MobileApp() {
                 lastSyncAt={cache.lastSyncAt}
                 cursor={cache.cursor}
                 tasks={taskSnapshot?.snapshot?.tasks ?? null}
-                onStartFocus={() => setActiveView('focus')}
+                onStartFocus={openFocusView}
               />
             )}
             {activeView === 'settings' && (

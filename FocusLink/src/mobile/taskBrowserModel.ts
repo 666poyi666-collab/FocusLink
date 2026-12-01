@@ -199,6 +199,41 @@ export function filterSyncedTaskForest(
   return filter(buildSyncedTaskForest(tasks));
 }
 
+export type TaskSortMode = 'default' | 'due' | 'priority';
+
+function compareTaskForSort(
+  left: SyncedTaskTreeNode,
+  right: SyncedTaskTreeNode,
+  mode: Exclude<TaskSortMode, 'default'>,
+): number {
+  if (mode === 'due') {
+    const leftDue = left.dueDate ?? Number.POSITIVE_INFINITY;
+    const rightDue = right.dueDate ?? Number.POSITIVE_INFINITY;
+    if (leftDue !== rightDue) return leftDue - rightDue;
+    return 0;
+  }
+  const leftPriority = left.priority ?? 0;
+  const rightPriority = right.priority ?? 0;
+  return rightPriority - leftPriority;
+}
+
+/**
+ * 只调整森林的呈现顺序，不重建父子层级，也不改分组。
+ * 页面里的搜索仍然只做过滤；排序入口显式调用这里，避免再起一套过滤管线。
+ */
+export function orderSyncedTaskForest(
+  forest: readonly SyncedTaskTreeNode[],
+  mode: TaskSortMode,
+): SyncedTaskTreeNode[] {
+  if (mode === 'default') return forest as SyncedTaskTreeNode[];
+  const ordered = [...forest].sort((left, right) => compareTaskForSort(left, right, mode));
+  return ordered.map((node) =>
+    node.children.length > 0
+      ? { ...node, children: orderSyncedTaskForest(node.children, mode) }
+      : node,
+  );
+}
+
 export function countSyncedTaskTree(tasks: readonly SyncedTaskTreeNode[]): number {
   return tasks.reduce((count, task) => count + 1 + countSyncedTaskTree(task.children), 0);
 }

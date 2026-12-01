@@ -5,11 +5,48 @@ import {
   type DayLedgerInterval,
   type DayLedgerTask,
 } from '@shared/dayLedgerAnalytics';
+import type { DeviceSyncSessionBundle } from '@shared/sync/deviceProtocol';
 import type { SyncedTask } from '@shared/sync/taskSnapshotProtocol';
-import type { CachedBundle } from './cache';
+import type { CachedBundle, PendingDeviceSyncBundle, PendingDeviceSyncState } from './cache';
 
 export type MobileStatsRange =
   'today' | 'yesterday' | '7d' | 'previous-7d' | '30d' | 'previous-30d';
+
+/** 统计层只关心一次会话的完整 bundle，云端与待上传记录都能直接投影成这个形状。 */
+export interface MobileDashboardBundleRecord {
+  bundle: DeviceSyncSessionBundle;
+}
+
+export type MobileDashboardRecordOrigin = 'cloud' | 'local';
+
+/** 云端记录没有队列状态，统一记为已同步；本机记录沿用同步队列的五种状态。 */
+export type MobileDashboardSyncState = PendingDeviceSyncState | 'synced';
+
+/**
+ * 统计页统一的记录形状：云端缓存与本机待同步队列合并后都用它渲染。
+ * cacheKey 把同一次会话的云端副本与本机副本区分开，避免 React 列表键冲突。
+ */
+export interface MobileDashboardRecord extends MobileDashboardBundleRecord {
+  entityId: string;
+  sourceDeviceId: string | null;
+  /** 云端账本版本；本机记录没有云版本，统一记 0，只供逐条账本展示。 */
+  revision: number;
+  changeSeq: number;
+  origin: MobileDashboardRecordOrigin;
+  syncState: MobileDashboardSyncState;
+  cacheKey: string;
+}
+
+export interface MobileDashboardSyncSummary {
+  total: number;
+  cloud: number;
+  local: number;
+  pending: number;
+  uploading: number;
+  retry: number;
+  conflict: number;
+  rejected: number;
+}
 
 export type MobileTimelineTaskState =
   'completed' | 'pending' | 'missing' | 'unknown' | 'unlinked' | 'not-applicable';
@@ -72,12 +109,126 @@ export function mobileCustomStatsRange(
 }
 
 /**
+ * 本周指本机时区里周一到周日的自然周。KPI 与「近 7 天」刻意分开：
+ * 前者回答“这周做了多久”，后者永远是滚动 7 天趋势。
+ */
+export function mobileDashboardWeekRange(now = Date.now()): { start: number; end: number } {
+  const today = startOfLocalDay(now);
+  const weekday = new Date(today).getDay();
+  const daysSinceMonday = weekday === 0 ? 6 : weekday - 1;
+  const start = shiftLocalDays(today, -daysSinceMonday);
+  return { start, end: shiftLocalDays(start, 7) };
+}
+
+/**
+ * 合并云端已确认账本与本机待同步队列。同一次会话按 entityId 去重，
+ * 云端副本优先：已经同步成功的记录不再以「本机」身份重复出现。
+ * 输出顺序保持云端在前、本机按队列顺序在后，调用方无需再排序。
+ */
+export function mergeMobileDashboardRecords(
+  cloud: readonly CachedBundle[],
+  local: readonly PendingDeviceSyncBundle[],
+): MobileDashboardRecord[] {
+  const merged = new Map<string, MobileDashboardRecord>();
+  for (const record of cloud) {
+    merged.set(record.entityId, {
+      entityId: record.entityId,
+      bundle: record.bundle,
+      sourceDeviceId: record.sourceDeviceId,
+      revision: record.revision,
+      changeSeq: record.changeSeq,
+      origin: 'cloud',
+      syncState: 'synced',
+      cacheKey: `cloud:${record.entityId}`,
+    });
+  }
+  for (const record of local) {
+    if (merged.has(record.entityId)) continue;
+    merged.set(record.entityId, {
+      entityId: record.entityId,
+      bundle: record.bundle,
+      sourceDeviceId: record.syncDeviceId,
+      revision: 0,
+      changeSeq: 0,
+      origin: 'local',
+      syncState: record.state,
+      cacheKey: `local:${record.entityId}`,
+    });
+  }
+  return Array.from(merged.values());
+}
+
+export function summarizeMobileDashboardRecords(
+  records: readonly MobileDashboardRecord[],
+): MobileDashboardSyncSummary {
+  const summary: MobileDashboardSyncSummary = {
+    total: records.length,
+    cloud: 0,
+    local: 0,
+    pending: 0,
+    uploading: 0,
+    retry: 0,
+    conflict: 0,
+    rejected: 0,
+  };
+  for (const record of records) {
+    if (record.syncState === 'synced') {
+      summary.cloud += 1;
+      continue;
+    }
+    summary.local += 1;
+    switch (record.syncState) {
+      case 'pending':
+        summary.pending += 1;
+        break;
+      case 'uploading':
+        summary.uploading += 1;
+        break;
+      case 'retry':
+        summary.retry += 1;
+        break;
+      case 'conflict':
+        summary.conflict += 1;
+        break;
+      case 'rejected':
+        summary.rejected += 1;
+        break;
+    }
+  }
+  return summary;
+}
+
+/** 单条记录的唯一状态文案；云同步状态词只在这里出现，避免页面各处口径漂移。 */
+export function mobileDashboardRecordSyncLabel(record: MobileDashboardRecord): string {
+  switch (record.syncState) {
+    case 'synced':
+      return '已同步';
+    case 'pending':
+      return '本机 · 未同步';
+    case 'uploading':
+      return '本机 · 上传中';
+    case 'retry':
+      return '本机 · 待重试';
+    case 'conflict':
+      return '本机 · 同步冲突';
+    case 'rejected':
+      return '本机 · 同步失败';
+  }
+  return '未知状态';
+}
+
+/** 供徽标 data 属性使用的稳定短状态，测试与 CSS 都以它为准。 */
+export function mobileDashboardRecordSyncTone(record: MobileDashboardRecord): string {
+  return record.syncState;
+}
+
+/**
  * The mobile renderer deliberately consumes the shared effective-day ledger.
  * Exact gap intervals are produced only by buildDayLedger and are never
  * reconstructed from session wall time in this layer.
  */
 export function buildMobileDashboard(
-  records: readonly CachedBundle[],
+  records: readonly MobileDashboardBundleRecord[],
   range: MobileStatsRange,
   now = Date.now(),
 ): MobileDashboardAnalytics {
@@ -85,7 +236,7 @@ export function buildMobileDashboard(
 }
 
 export function buildMobileDashboardInRange(
-  records: readonly CachedBundle[],
+  records: readonly MobileDashboardBundleRecord[],
   bounds: { start: number; end: number },
   now = Date.now(),
 ): MobileDashboardAnalytics {
@@ -157,7 +308,7 @@ export function mobileTimelineIntervalAt(
  */
 export function resolveMobileTimelineTasks(
   interval: DayLedgerInterval,
-  records: readonly CachedBundle[],
+  records: readonly MobileDashboardBundleRecord[],
   tasks: readonly SyncedTask[] | null,
 ): MobileTimelineTaskDetail[] {
   if (interval.kind === 'gap') {

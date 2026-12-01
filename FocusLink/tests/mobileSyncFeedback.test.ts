@@ -68,11 +68,13 @@ describe('mobile ledger pull notice', () => {
 describe('mobile sync feedback wiring', () => {
   it('drives the chip from the pure projection', () => {
     const mobileApp = readSource(path.join('src', 'mobile', 'MobileApp.tsx'));
+    const shellStatus = readSource(path.join('src', 'mobile', 'MobileShellStatus.tsx'));
     expect(mobileApp).toContain('presentMobileSyncActivity({ configured, pullState })');
-    expect(mobileApp).toContain('syncActivity.label ?? connectionTitle(liveConnection)');
-    expect(mobileApp).toContain(
-      '多端同步：${syncActivity.detail ?? connectionTitle(liveConnection)}',
-    );
+    expect(mobileApp).toContain('syncLabel={syncActivity.label}');
+    expect(mobileApp).toContain('connectionLabel={connectionTitle(liveConnection)}');
+    // 文案合并与无障碍标签在 v1.11.7 移进 MobileShellStatus，根组件只传纯投影的结果。
+    expect(shellStatus).toContain('syncLabel ?? connectionLabel');
+    expect(shellStatus).toContain('多端同步：${syncDetail ?? connectionLabel}');
     expect(mobileApp).toContain('ledgerNotice={ledgerNotice}');
   });
 
