@@ -13,6 +13,7 @@ function readProjectFile(...segments: string[]): string {
 const dashboardSource = readProjectFile('src', 'mobile', 'DashboardView.tsx');
 const dashboardSourceFlat = dashboardSource.replace(/\s+/g, ' ');
 const modelSource = readProjectFile('src', 'mobile', 'dashboardModel.ts');
+const mobileAppSource = readProjectFile('src', 'mobile', 'MobileApp.tsx');
 const mobileCssRoot = postcss.parse(readProjectFile('src', 'mobile', 'mobile.css'));
 
 function hasDeclaration(selectorPart: string, property: string, valuePart: string): boolean {
@@ -27,7 +28,7 @@ function hasDeclaration(selectorPart: string, property: string, valuePart: strin
   return matched;
 }
 
-describe('mobile dashboard range and selection contract', () => {
+describe('mobile dashboard range contract', () => {
   it('keeps the default range at 7 days and exposes pressed state on every chip', () => {
     expect(dashboardSourceFlat).toContain("useState<DashboardRangeChoice>('7d')");
     expect(dashboardSourceFlat).toContain(
@@ -37,74 +38,65 @@ describe('mobile dashboard range and selection contract', () => {
     expect(dashboardSourceFlat).toContain("aria-pressed={range === 'custom'}");
   });
 
-  it('toggles a selected day from the trend without losing the range chips', () => {
+  it('keeps the range bar as the only sticky element and does not select a day from the trend', () => {
+    expect(dashboardSourceFlat).toContain('className="dashboard-range-bar"');
+    expect(dashboardSourceFlat).not.toContain('selectedDate');
+    expect(dashboardSourceFlat).not.toContain('onSelect={(date)');
+  });
+});
+
+describe('mobile dashboard fold contract', () => {
+  it('collapses 更多 by default behind an aria-expanded button', () => {
+    expect(dashboardSourceFlat).toContain('const [expanded, setExpanded] = useState(false);');
+    expect(dashboardSourceFlat).toContain('aria-expanded={expanded}');
+    expect(dashboardSourceFlat).toContain('aria-controls="dashboard-fold-panel"');
     expect(dashboardSourceFlat).toContain(
-      'onSelect={(date) => setSelectedDate((current) => (current === date ? null : date))}',
+      '<div id="dashboard-fold-panel" className="dashboard-fold-panel" hidden={!expanded}>',
     );
-    expect(dashboardSourceFlat).toContain(
-      '<SelectedDaySummary ledger={selectedLedger} onClear={() => setSelectedDate(null)} />',
-    );
-    expect(dashboardSourceFlat).toContain("onClick={() => selectRange('custom')}");
+    expect(dashboardSourceFlat).not.toContain('aria-expanded="true"');
   });
 
-  it('keeps the detail drawers collapsed by default so the page stays short', () => {
-    expect(dashboardSourceFlat).toContain(
-      '<details id="dashboard-details" className="dashboard-more">',
-    );
+  it('puts the raw ledger drawer after the fold so all summaries stay above it', () => {
+    const foldIndex = dashboardSourceFlat.indexOf('className="dashboard-fold"');
+    const ledgerIndex = dashboardSourceFlat.indexOf('className="dashboard-ledger-drawer"');
+    expect(foldIndex).toBeGreaterThan(0);
+    expect(ledgerIndex).toBeGreaterThan(foldIndex);
+  });
+});
+
+describe('mobile dashboard timeline contract', () => {
+  it('renders a vertical list instead of the old 24-hour horizontal strip', () => {
+    expect(dashboardSourceFlat).toContain('className="dashboard-timeline-list"');
+    expect(dashboardSourceFlat).toContain('className="dashboard-timeline-row"');
+    expect(dashboardSourceFlat).toContain('className="dashboard-timeline-marker"');
+    expect(dashboardSourceFlat).not.toContain('mobile-day-map-scroll');
+    expect(dashboardSourceFlat).not.toContain('HOUR_RULES');
+  });
+
+  it('labels local sync state without ever calling it synced', () => {
+    expect(dashboardSourceFlat).toContain('mobileDashboardRecordSyncLabel(record)');
+    expect(dashboardSourceFlat).toContain('data-sync={row.syncTone}');
+    expect(dashboardSourceFlat).toContain('本机 ${syncSummary.local} 段');
+    expect(dashboardSourceFlat).not.toContain('可同步');
+  });
+
+  it('keeps the shared task resolver and its completion note available to the model', () => {
     expect(dashboardSourceFlat).not.toContain(
-      '<details id="dashboard-details" className="dashboard-more" open>',
+      'resolveMobileTimelineTasks(interval, records, tasks)',
     );
-    expect(dashboardSourceFlat).toContain('24 小时时间轴 / 逐条账本');
-  });
-});
-
-describe('mobile dashboard timeline interaction contract', () => {
-  it('derives timeline task state from the shared resolver, never from the session status', () => {
-    expect(dashboardSourceFlat).toContain('resolveMobileTimelineTasks(interval, records, tasks)');
-    expect(dashboardSourceFlat).toContain('专注记录结束不代表任务自动完成');
     expect(modelSource).toContain('export function resolveMobileTimelineTasks');
+    expect(modelSource).toContain('does not imply that its linked task is complete');
   });
 
-  it('keeps the lane strip as a hidden pointer shortcut and the button list as the accessible control', () => {
-    expect(dashboardSourceFlat).toContain(
-      '<div className="mobile-day-map-scroll" tabIndex={0} aria-label="横向查看 24 小时">',
-    );
-    expect(dashboardSourceFlat).toContain('className="mobile-day-lane-track" aria-hidden="true"');
-    expect(dashboardSourceFlat).toContain(
-      "className={`ledger-interval ${interval.kind} ${selectedIntervalKey === key ? 'is-selected' : ''}`}",
-    );
-    expect(dashboardSourceFlat).toContain(
-      '<div className="mobile-timeline-interval-list" role="group" aria-label="时间段明细入口">',
-    );
-    expect(dashboardSourceFlat).toContain(
-      'className={`timeline-interval-choice ${interval.kind}`}',
-    );
-    expect(dashboardSourceFlat).toContain('aria-pressed={selectedIntervalKey === key}');
-  });
-
-  it('opens an interval detail with an explicit close control', () => {
-    expect(dashboardSourceFlat).toContain(
-      'className={`mobile-timeline-detail ${interval.kind}`} aria-label="时间段详情"',
-    );
-    expect(dashboardSourceFlat).toContain('aria-label="关闭时间段详情"');
-    expect(dashboardSourceFlat).toContain('onClose={() => setSelectedIntervalKey(null)}');
-  });
-
-  it('keeps the timeline inside the details element instead of duplicating it above', () => {
-    const detailsIndex = dashboardSource.indexOf('<details id="dashboard-details"');
-    const timelineIndex = dashboardSource.indexOf('<DayLedgerTimeline');
-    expect(detailsIndex).toBeGreaterThan(0);
-    expect(timelineIndex).toBeGreaterThan(detailsIndex);
+  it('derives the timeline title from the record and falls back to 自由专注', () => {
+    expect(dashboardSourceFlat).toContain('function sessionTaskTitle');
+    expect(dashboardSourceFlat).toContain("if (!hasLinkedTask) return '自由专注';");
   });
 });
 
-describe('mobile dashboard shared stylesheet contract', () => {
-  it('reuses the rounded band card used by the rest of the mobile page', () => {
-    expect(hasDeclaration('.dashboard-band', 'border-radius', '16px')).toBe(true);
-    expect(hasDeclaration('.dashboard-band', 'padding', '14px 14px 12px')).toBe(true);
-  });
-
-  it('keeps the 44px touch target in the legacy dashboard tabs', () => {
+describe('mobile dashboard shared context contract', () => {
+  it('keeps the MobileApp wiring and existing 44px legacy tab target', () => {
+    expect(mobileAppSource).toContain('tasks={taskSnapshot?.snapshot?.tasks ?? null}');
     expect(hasDeclaration('.dashboard-tabs > button', 'min-height', 'var(--m-seg)')).toBe(true);
   });
 
@@ -112,6 +104,6 @@ describe('mobile dashboard shared stylesheet contract', () => {
     const importIndex = dashboardSource.indexOf("import './dashboard-v2.css';");
     const sessionLedgerImport = dashboardSource.indexOf("from './SessionLedger'");
     expect(importIndex).toBeGreaterThan(sessionLedgerImport);
-    expect(importIndex).toBeGreaterThan(0);
+    expect(sessionLedgerImport).toBeGreaterThan(0);
   });
 });

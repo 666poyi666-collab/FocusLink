@@ -28,6 +28,7 @@ const DOCUMENTED_CSS_ORDER = [
   'mobile-1-3.css',
   'mobile-2-0.css',
   'mobile.css',
+  'perf-quiet.css',
 ];
 const mobileLayerSource = fs.readFileSync(path.join(mobileRoot, 'mobile.css'), 'utf8');
 
@@ -89,9 +90,11 @@ function expectValue(selector: string, property: string, value: string, file: st
 describe('mobile final cascade contract', () => {
   it('loads the stylesheets in the documented mobile order', () => {
     expect(CSS_FILES).toEqual(DOCUMENTED_CSS_ORDER);
-    // 新设计语言层必须是最后一条：靠后加载 + html[data-runtime] 提权才能压住旧层。
-    expect(CSS_FILES.at(-1)).toBe('mobile.css');
+    // 新设计语言层在静默层之前：静默层只压动画/过渡与玻璃，不再改视觉 token。
+    expect(CSS_FILES.at(-1)).toBe('perf-quiet.css');
+    expect(CSS_FILES.at(-2)).toBe('mobile.css');
     expect(CSS_FILES.filter((file) => file === 'mobile.css')).toHaveLength(1);
+    expect(CSS_FILES.filter((file) => file === 'perf-quiet.css')).toHaveLength(1);
   });
 
   it('keeps the task board complete control compact but 48px tappable', () => {

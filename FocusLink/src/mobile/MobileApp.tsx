@@ -357,15 +357,38 @@ export function MobileApp() {
   const changeView = useCallback((next: MobileView) => {
     setActiveView((current) => (current === next ? current : next));
   }, []);
-  // 任务页一旦打开过就常驻，切走只隐藏，避免每次回来都重建列表、丢掉搜索与展开状态。
-  const [taskPageMounted, setTaskPageMounted] = useState(false);
+  // 四个标签页首次进入后常驻，切走只隐藏，不卸载。
+  // v1.11.9 之前统计/设置/任务是条件渲染 + 首次挂载：真机上「任务」首次切过去要 104ms 才出第一帧
+  // （96 帧里 52 帧超 16.7ms），因为一次要先建几百个节点再排版。改成常驻后，切页只剩 display 切换。
+  const [mountedViews, setMountedViews] = useState<ReadonlySet<MobileView>>(
+    () => new Set<MobileView>(['focus']),
+  );
   useEffect(() => {
-    if (activeView === 'tasks') setTaskPageMounted(true);
+    setMountedViews((current) =>
+      current.has(activeView) ? current : new Set<MobileView>([...current, activeView]),
+    );
     // 真正的滚动容器是 .mobile-main（overflow-y:auto），窗口本身不滚。
     // 只 window.scrollTo 等于没做，切页后会沿用上一页的滚动位置。
     if (mainRef.current) mainRef.current.scrollTop = 0;
     window.scrollTo(0, 0);
   }, [activeView]);
+  // 首屏稳定后用空闲时间把没去过的标签页预挂载，第一次点过去也不必现建 DOM。
+  useEffect(() => {
+    if (!cacheReady || !appActive) return;
+    const preMount = () => {
+      setMountedViews((current) => {
+        const next = new Set<MobileView>(current);
+        for (const view of ['tasks', 'history', 'settings'] as const) next.add(view);
+        return next.size === current.size ? current : next;
+      });
+    };
+    const idle = window.requestIdleCallback?.(preMount, { timeout: 2500 });
+    const timer = idle === undefined ? window.setTimeout(preMount, 1500) : null;
+    return () => {
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [cacheReady, appActive]);
   const [liveSnapshotSource, setLiveSnapshotSource] = useState<LiveSnapshotSource>('none');
   const [offlineRuntime, setOfflineRuntime] = useState<OfflineFocusRuntime | null>(null);
   const [authorityMode, setAuthorityMode] = useState<MobileAuthorityMode>('cloud-live');
@@ -3272,48 +3295,55 @@ export function MobileApp() {
           {/* 切页不做入场动画：320ms 的淡入 + 位移会被读成"又在重新加载"。
               页面之间应当像系统标签页一样瞬时切换。 */}
           <div className="mobile-workspace" data-view={activeView}>
-            {activeView === 'focus' && (
-              <FocusConsole
-                snapshot={displaySnapshot}
-                connection={liveConnection}
-                connectionNotice={liveConnectionNotice}
-                titleDraft={titleDraft}
-                pendingCommand={pendingCommand}
-                commandNotice={commandNotice}
-                localDeviceId={deviceId}
-                tasks={visibleTaskSnapshot.snapshot?.tasks ?? []}
-                selectedTaskId={selectedTaskId}
-                onTaskChange={(taskId) => {
-                  setSelectedTaskId(taskId);
-                  const task = visibleTaskSnapshot.snapshot?.tasks.find(
-                    (item) => item.id === taskId,
-                  );
-                  if (task) setTitleDraft(task.title);
-                }}
-                onTitleChange={setTitleDraft}
-                onCommand={(command) => void handleCommand(command)}
-                onOpenConnection={() => setConfigOpen(true)}
-                onOpenTasks={() => setActiveView('tasks')}
-                snapshotSource={liveSnapshotSource}
-                nativeSystemControls={nativeSystemControls}
-                onToggleImmersiveSystemBars={() => void handleToggleImmersiveSystemBars()}
-                onEnterPictureInPicture={() => void handleEnterPictureInPicture()}
-                localOfflineMode={offlineRuntime !== null}
-                authorityMode={authorityMode}
-                allowOfflineStart={offlineRuntime === null && liveConnection !== 'live'}
-                timerStyle={appearance.timerStyle}
-                runtimeReady={cacheReady}
-                appActive={appActive}
-                documentVisible={documentVisible}
-              />
-            )}
+            {/* 每个标签页一张常驻面板：第一次进入就建好，之后切页只是 hidden 切换。 */}
+            <div
+              className="mobile-view-pane"
+              hidden={activeView !== 'focus'}
+              aria-hidden={activeView !== 'focus'}
+            >
+              {mountedViews.has('focus') && (
+                <FocusConsole
+                  snapshot={displaySnapshot}
+                  connection={liveConnection}
+                  connectionNotice={liveConnectionNotice}
+                  titleDraft={titleDraft}
+                  pendingCommand={pendingCommand}
+                  commandNotice={commandNotice}
+                  localDeviceId={deviceId}
+                  tasks={visibleTaskSnapshot.snapshot?.tasks ?? []}
+                  selectedTaskId={selectedTaskId}
+                  onTaskChange={(taskId) => {
+                    setSelectedTaskId(taskId);
+                    const task = visibleTaskSnapshot.snapshot?.tasks.find(
+                      (item) => item.id === taskId,
+                    );
+                    if (task) setTitleDraft(task.title);
+                  }}
+                  onTitleChange={setTitleDraft}
+                  onCommand={(command) => void handleCommand(command)}
+                  onOpenConnection={() => setConfigOpen(true)}
+                  onOpenTasks={() => setActiveView('tasks')}
+                  snapshotSource={liveSnapshotSource}
+                  nativeSystemControls={nativeSystemControls}
+                  onToggleImmersiveSystemBars={() => void handleToggleImmersiveSystemBars()}
+                  onEnterPictureInPicture={() => void handleEnterPictureInPicture()}
+                  localOfflineMode={offlineRuntime !== null}
+                  authorityMode={authorityMode}
+                  allowOfflineStart={offlineRuntime === null && liveConnection !== 'live'}
+                  timerStyle={appearance.timerStyle}
+                  runtimeReady={cacheReady}
+                  appActive={appActive}
+                  documentVisible={documentVisible}
+                />
+              )}
+            </div>
             {/* 任务页首次进入后常驻，切走只是隐藏：搜索词、展开状态、详情面板都不会被重置。 */}
             <div
               className="mobile-view-pane"
               hidden={activeView !== 'tasks'}
               aria-hidden={activeView !== 'tasks'}
             >
-              {taskPageMounted && (
+              {mountedViews.has('tasks') && (
                 <TickTickTaskPage
                   {...taskPageActions}
                   tasks={visibleTaskSnapshot.snapshot?.tasks ?? []}
@@ -3347,47 +3377,61 @@ export function MobileApp() {
                 />
               )}
             </div>
-            {activeView === 'history' && (
-              <DashboardView
-                records={cache.bundles}
-                ready={cacheReady}
-                configured={configured}
-                lastSyncAt={cache.lastSyncAt}
-                cursor={cache.cursor}
-                tasks={taskSnapshot?.snapshot?.tasks ?? null}
-                onStartFocus={openFocusView}
-              />
-            )}
-            {activeView === 'settings' && (
-              <SettingsView
-                connection={liveConnection}
-                online={online}
-                accountLabel={accountProfile?.accountLabel ?? null}
-                authenticated={configured}
-                lastSyncAt={cache.lastSyncAt}
-                pullState={pullState}
-                ledgerNotice={ledgerNotice}
-                taskCount={taskSnapshot?.snapshot?.tasks.length ?? 0}
-                taskRevision={taskSnapshot?.revision ?? 0}
-                taskConfirmedAt={taskConfirmedAt}
-                ledgerPendingCount={pendingUploadCount}
-                ledgerRejectedCount={ledgerRejectedCount}
-                ledgerCount={cache.bundles.length}
-                onOpenAccount={() => setConfigOpen(true)}
-                appearance={appearance}
-                onAppearanceChange={setAppearance}
-                conflicts={presentMobileV2Conflicts(syncConflicts)}
-                conflictBusyId={conflictBusyId}
-                conflictNotice={conflictNotice}
-                retryNotice={
-                  ledgerRetryAt === null
-                    ? null
-                    : describeMobileV2RetryWait(Math.max(1_000, ledgerRetryAt - Date.now()))
-                }
-                onResolveConflict={(conflictId, side) => void resolveSyncConflict(conflictId, side)}
-                foregroundActive={foregroundActive}
-              />
-            )}
+            <div
+              className="mobile-view-pane"
+              hidden={activeView !== 'history'}
+              aria-hidden={activeView !== 'history'}
+            >
+              {mountedViews.has('history') && (
+                <DashboardView
+                  records={cache.bundles}
+                  ready={cacheReady}
+                  configured={configured}
+                  lastSyncAt={cache.lastSyncAt}
+                  cursor={cache.cursor}
+                  tasks={taskSnapshot?.snapshot?.tasks ?? null}
+                  onStartFocus={openFocusView}
+                />
+              )}
+            </div>
+            <div
+              className="mobile-view-pane"
+              hidden={activeView !== 'settings'}
+              aria-hidden={activeView !== 'settings'}
+            >
+              {mountedViews.has('settings') && (
+                <SettingsView
+                  connection={liveConnection}
+                  online={online}
+                  accountLabel={accountProfile?.accountLabel ?? null}
+                  authenticated={configured}
+                  lastSyncAt={cache.lastSyncAt}
+                  pullState={pullState}
+                  ledgerNotice={ledgerNotice}
+                  taskCount={taskSnapshot?.snapshot?.tasks.length ?? 0}
+                  taskRevision={taskSnapshot?.revision ?? 0}
+                  taskConfirmedAt={taskConfirmedAt}
+                  ledgerPendingCount={pendingUploadCount}
+                  ledgerRejectedCount={ledgerRejectedCount}
+                  ledgerCount={cache.bundles.length}
+                  onOpenAccount={() => setConfigOpen(true)}
+                  appearance={appearance}
+                  onAppearanceChange={setAppearance}
+                  conflicts={presentMobileV2Conflicts(syncConflicts)}
+                  conflictBusyId={conflictBusyId}
+                  conflictNotice={conflictNotice}
+                  retryNotice={
+                    ledgerRetryAt === null
+                      ? null
+                      : describeMobileV2RetryWait(Math.max(1_000, ledgerRetryAt - Date.now()))
+                  }
+                  onResolveConflict={(conflictId, side) =>
+                    void resolveSyncConflict(conflictId, side)
+                  }
+                  foregroundActive={foregroundActive}
+                />
+              )}
+            </div>
           </div>
         </main>
       </div>

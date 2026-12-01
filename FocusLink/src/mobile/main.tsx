@@ -18,6 +18,8 @@ import './mobile-1-3.css';
 import './mobile-2-0.css';
 // 设计语言总纲：最后加载。
 import './mobile.css';
+// 静默层：旧层的入场动画与无限脉冲在切页时重放，统一压掉，必须排在最后。
+import './perf-quiet.css';
 
 // 手表（OPPO OWW221，378×496 物理像素）跑的是同一个 APK；按视口分流到专用壳层。
 // OWW221 的 WebView 实测会报告 189×248，也有固件报告 320×420；viewportPolicy

@@ -1,5 +1,79 @@
 # FocusLink 实施日志
 
+## 2026-12-01 · `FL-UI-20261201-MOBILE-V1119`：移动四页常驻与切页耗时收敛（v1.11.9）
+
+**结论**
+
+v1.11.8 的静默层只清掉了 CSS 动画，真机切页仍在建 DOM：条件渲染的统计/设置/任务页每次切过去都要重新挂载（任务页 112 节点、统计页近 500 节点），小米 22041216C 上点标签到出第一帧要 29–104ms，用户读成「动画莫名、像在重新加载」。本轮把四个标签页改成「首次进入即常驻、切走只 `hidden`」，并在首屏稳定后用 `requestIdleCallback` 预挂载没去过的页面。同一台机实测「点击 → 首帧」从 29.5/49.2/60.2/104ms（统计/设置/专注/任务）降到稳态 12–22ms，最慢的冷启动首切仍有一次 98.6ms / 102ms 长任务。本轮还把 `APP_DISPLAY_VERSION` 从 1.11.6 补到与 `APP_VERSION` 一致（v1.11.8 的设置页在真机上显示的是 v1.11.6），并加 `tests/versionConsistency.test.ts` 钉死四处版本号。状态：进行中（华为平板仍 10060 不可达，三端门禁未闭合）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 四个标签页改为常驻面板：`mountedViews` 集合首次进入即加入，`hidden` + `aria-hidden` 控制显隐；已存在的 `.mobile-view-pane[hidden]{display:none!important}` 保证隐藏时不参与布局 | `FocusLink/src/mobile/MobileApp.tsx:360-372`、`:3299-3312`、`:3385-3395`、`:3401-3405`；`FocusLink/src/mobile/mobile.css:7066-7068` | 实测 |
+| ② | 首屏稳定（`cacheReady && appActive`）后用 `requestIdleCallback(preMount, { timeout: 2500 })` 预挂载任务/统计/设置，无 `requestIdleCallback` 时退化为 1500ms 定时器 | `FocusLink/src/mobile/MobileApp.tsx:373-390` | 实测 |
+| ③ | 真机切页「点击 → 首帧」（小米 22041216C、WebView CDP `performance.now()` + 双 rAF）：1.11.7 为统计 29.5 / 设置 49.2 / 专注 60.2 / 任务 104ms；1.11.9 稳态为统计 12.3–22.2 / 设置 7.0–13.7 / 专注 12.9–19.6 / 任务 21.6–44ms | 命令输出（2026-12-01 19:25–19:33，`probe6`）；`FocusLink/.tmp/mp/` 现场脚本 | 实测 |
+| ④ | 冷启动后第一次切任务页仍有一次约 98.6ms 的首帧与 102ms 长任务（首次布局整页），第二遍降到 21.6ms；`gfxinfo` 8 次切页 96 帧中 52 帧超 16.7ms（54.17%），50th 15ms / 90th 27ms / 99th 57ms，该口径帧数与 1.11.7 的 700 帧不同，不能横向比较 | `dumpsys gfxinfo app.focuslink.mobile`（2026-12-01 19:22 与 19:33 两次） | 实测 |
+| ⑤ | 四页同挂后每页 DOM 稳定在 587–589 节点（原条件渲染时 495），仍低于 4000 上限；统计页整页高度 1,025 CSS px 不变，运行中动画 0 | `FocusLink/.tmp/mp/result.json`（`animEvidence` 四页 `nodes=589`、`anim.total=0`） | 实测 |
+| ⑥ | `APP_DISPLAY_VERSION` 在 1.11.8 打包时仍是 `'1.11.6'`，真机设置页「关于」显示 `v1.11.6`；本轮改为 `'1.11.9'` 并新增 `tests/versionConsistency.test.ts` 4 例，钉住 `APP_VERSION`/`APP_DISPLAY_VERSION`/`package.json` 一致、`APP_RELEASE_DIR` 与版本匹配、`electron-builder` 输出目录、Android `versionName`+`versionCode` | `FocusLink/shared/version.ts:6`；`FocusLink/tests/versionConsistency.test.ts:22-48` | 实测 |
+| ⑦ | 小米真机看板为空态属于真实空态：本机 5 条待同步会话最近一条 `endedAt` 为 2026-11-12（约 19 天前），云端 166 条账本同样不在近 7 天 | `probe-phone.cjs` 读 IndexedDB `focuslink-mobile-preview`（`bundleCount=166`、`pendingCount=5`） | 实测 |
+| ⑧ | 版本与装机：1.11.9 / versionCode 1394 / `release-v1119`；Windows `DisplayVersion=1.11.9`、`FileVersion=1.11.9`、`ProductVersion=1.11.9.0`，`smoke:window-visible:launch` 通过，`verify:packaged` PASS（`version=1.11.9`）；小米 `versionCode=1394`、`versionName=1.11.9` | `FocusLink/package.json:3`；`FocusLink/shared/version.ts:5-7`；`FocusLink/android/app/build.gradle:42-43`；安装回读命令输出 | 实测 |
+| ⑨ | 全量门禁：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 188 文件 / 1657 用例全绿 | `npm test` 输出（2026-12-01 19:27） | 实测 |
+| ⑩ | 华为平板 DBY-W09 `adb connect 192.168.1.6/7:5555` 仍 10060 超时，本轮无法补装 | 命令输出（2026-12-01 19:33） | 实测 |
+
+**问题**
+
+P1 切页要现建 DOM — 统计/设置/任务是条件渲染，每次切过去重新挂载几百节点，任务页首帧 104ms，用户读成「卡顿、像重新加载」 — 事实①③
+P1 设置页版本号漂移 — `APP_DISPLAY_VERSION` 停在 1.11.6，1.11.8 安装包里「关于」显示旧版本号，用户无法判断装没装新包 — 事实⑥
+P2 冷启动首切任务页仍有 98.6ms 首帧 — 预挂载在空闲回调里完成，冷启动立刻切过去时页面还没建好 — 事实②④
+P2 动画清干净后仍有掉帧 — `gfxinfo` 96 帧中 52 帧超预算，`Slow UI thread` 34 次，说明成本在布局与绘制而非动画 — 事实④
+P3 常驻面板抬高基础节点数 — 每页 587–589 节点（原 495），换来切页免挂载，仍在预算内 — 事实⑤
+
+**处置**
+
+`MobileApp.tsx` 把四页改成常驻：`mountedViews` 集合记录访问过的标签页，渲染层统一用 `.mobile-view-pane` + `hidden` + `aria-hidden`，内容按集合成员渲染；`useEffect` 在 `cacheReady && appActive` 后调 `requestIdleCallback` 预挂载其余三页。`TickTickTaskPage` 原先的 `taskPageMounted` 状态并入该集合，行为不变。`shared/version.ts` 的 `APP_DISPLAY_VERSION` 与 `APP_VERSION` 对齐到 1.11.9，并新增 `tests/versionConsistency.test.ts` 防止再次漂移。版本元数据同步：`package.json`、`package-lock.json`、`shared/version.ts`（`release-v1119`）、`android/app/build.gradle`（versionCode 1394）、`android/.../FocusLinkConfigTest.java`、`electron-builder.yml`（`output: ../release-v1119`）、根 `README.md`。
+
+**门禁**
+
+源码：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 188 文件 / 1657 用例全绿。构建：`npm run build:web` 2.62s；`npm run dist` 产出 `release-v1119/FocusLink-1.11.9-x64.exe`（125,738,969 B，SHA256 `d3584c5c…73a8dce`）与 `FocusLink-1.11.9-x64-portable.exe`（125,513,907 B，SHA256 `79d9c43a…5b1b98038`）。装机：Windows 静默覆盖后回读 `DisplayVersion=1.11.9`、`FileVersion=1.11.9`、`ProductVersion=1.11.9.0`，`smoke:window-visible:launch` 通过（pid 46408 / handle 19598156 / 实例已回收），`verify:packaged` PASS（`version=1.11.9 commit=e93ee51-dirty`）；小米 192.168.1.5:5555 `adb install -r` Success，回读 `versionCode=1394`、`versionName=1.11.9`。华为 DBY-W09 仍 10060 超时，三端矩阵缺一行，本轮不得标记为已发布。复现：`node FocusLink/.tmp/mp/run.cjs`（412×915 DPR2.625）看整页与动画计数；真机用 `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>` 接 WebView CDP，跑 `FocusLink/.tmp/mp/probe6.cjs` 读「点击 → 首帧」。
+
+## 2026-12-01 · `FL-UI-20261201-MOBILE-V1118`：移动静默层与统计看板 3.0 重做（v1.11.8）
+
+**结论**
+
+用户原话「统计页面的看板ui没有重新设计啊，整体还有卡顿的动画」：v1.11.7 只把本机待同步记录并进看板、修了时间轴 1–2px 的错位，统计页仍是「范围条 + 四格 KPI + 24 小时横轴 + 最近记录」的旧结构，一屏要滚 2,145 CSS px，首屏看不到今天专注了多久；旧设计层还挂着 `view-enter`、`section-reveal`、`status-pulse` 等入场与循环动画，切到统计页会重放 180–300ms 位移淡入，玻璃面每帧重算背景，用户读成「看板没重做、动画还卡」。本轮新增最后一层 `perf-quiet.css`，把移动运行时动画/过渡压到 1ms 单次、8 个玻璃面关掉 `backdrop-filter`，并把统计页重排成「吸顶范围条 → 今日英雄 → 今日时间轴 → 近 7 日 7 列 → 更多折叠 → 逐条账本」。412×915 DPR2.625、9 段本机记录实测页高 2,145 → 1,025 CSS px（-52%），DOM 564 → 495，运行中动画 7 → 0。状态：进行中（华为平板仍 10060 不可达，Windows 与小米同版装机待文档落盘后执行）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 静默层只作用于 `html[data-runtime='mobile-focus']`；`*`、`*::before`、`*::after` 的 `animation-duration` / `transition-duration` 为 1ms，`animation-delay` / `transition-delay` 为 0ms，`animation-iteration-count` 为 1，全部 `!important`；不把 `animation` / `transition` 改成 `none`，保留 `animationend` 语义 | `FocusLink/src/mobile/perf-quiet.css:19-27`、`:12-14` | 实测 |
+| ② | 8 个玻璃/模糊面关掉 `-webkit-backdrop-filter` 与 `backdrop-filter`（顶栏、活动条、底栏、抽屉遮罩、抽屉、同步药丸、任务页、任务滚动），移动 WebView 不再每帧重算背景 | `FocusLink/src/mobile/perf-quiet.css:30-42` | 实测 |
+| ③ | 静默层在 `main.tsx` 最后导入，排在 `mobile.css` 之后；`mobileTouchTargetContract.test.ts` 的 `DOCUMENTED_CSS_ORDER` 把它排在第 8 位，并断言只出现一次且是最后一个 | `FocusLink/src/mobile/main.tsx:21-22`；`FocusLink/tests/mobileTouchTargetContract.test.ts:23-31`、`:92-97` | 实测 |
+| ④ | 统计页 DOM 顺序固定：范围条 → 今日英雄 → 今日时间轴 → 近 7 日 → 更多折叠 → 逐条账本；范围条是整页唯一 sticky 元素，chip 44px | `FocusLink/src/mobile/DashboardView.tsx:298`、`:368`、`:426`、`:462`、`:486`、`:562`；`FocusLink/src/mobile/dashboard-v2.css:12-20`、`:54-56` | 实测 |
+| ⑤ | 今日英雄：大字时长 + 64px 环（SVG `viewBox="0 0 64 64"`）+ 次数/最长/空档三指标；今日时间轴行高 44px、内滚 264px、<60 秒只写开始时间、底部「共 N 段 · 上下滑动」 | `FocusLink/src/mobile/DashboardView.tsx:368-422`、`:452-453`、`:830-834`；`FocusLink/src/mobile/dashboard-v2.css:161-196`、`:266-283` | 实测 |
+| ⑥ | 近 7 日趋势是 7 列竖柱（`repeat(7, minmax(0, 1fr))`），空日保留 2px 基线、时长写「—」；「更多」默认收起，只露任务投入/空档明细/时间构成三行摘要，展开后复用原任务、空档与时间构成 | `FocusLink/src/mobile/DashboardView.tsx:210-228`、`:469-482`、`:486-512`；`FocusLink/src/mobile/dashboard-v2.css:400-407`、`:425-432`、`:483-515` | 实测 |
+| ⑦ | 412×915 DPR2.625、9 段本机记录实测：统计页总高 2,145 → 1,025 CSS px（-52%）；DOM 节点 564 → 495；运行中动画 7 个（全是 `section-reveal`）→ 0；四页 `slowCount=0`；玻璃面 0；8 次切页 `commit` 0–1ms、`layout` 0、无长任务 | `FocusLink/.tmp/mp/result.json:40-202`（改后 `pageH=1025` / `nodes=495` / `anim.total=0` / `slowCount=0` / `glass=0`）；改前值同测量台基线 | 实测 |
+| ⑧ | 契约：新增 `mobilePerfQuietLayer.test.ts` 4 例（层序、五个 1ms/0ms 声明、玻璃面且自身无动画、只作用 mobile-focus）；dashboard 相关 5 文件 63 例绿；`mobileTouchTargetContract.test.ts` 的 CSS 顺序已追加 `perf-quiet.css` | `FocusLink/tests/mobilePerfQuietLayer.test.ts:25-89`；`FocusLink/tests/mobileTouchTargetContract.test.ts:23-31`；`FocusLink/tests/`（5 文件 / 63 例） | 证据记录 |
+| ⑨ | 华为 DBY-W09 `adb connect 192.168.1.7:5555` 仍 10060 超时，三端同版门禁未闭合 | 命令输出（2026-12-01 本轮）；`release-v1118/RELEASE_NOTES.md` 安装矩阵 | 实测 |
+| ⑩ | 版本元数据：`FocusLink/package.json:3` 为 1.11.8；`FocusLink/shared/version.ts:5` `APP_VERSION = '1.11.8'`、`:7` `APP_RELEASE_DIR = 'release-v1118'`；`FocusLink/android/app/build.gradle:42` versionCode 1393、`:43` versionName "1.11.8" | `FocusLink/package.json:3`；`FocusLink/shared/version.ts:5`、`:7`；`FocusLink/android/app/build.gradle:42-43` | 实测 |
+
+**问题**
+
+P1 旧设计层动画未清 — 统计页仍重放 180–300ms 位移淡入，`status-pulse` / `skeleton` / `m-focus-dot` 等循环脉冲持续占合成器，玻璃面每帧重算背景，用户读成「看板没重做、动画还卡」 — 事实①②
+P1 看板结构没重做 — 2,145 CSS px 的旧顺序把四格 KPI 和 24 小时横轴放在前面，首屏看不到「今天专注多久」，要滚很久才读到今日结论 — 事实④⑤⑦
+P1 玻璃面成本 — 顶栏、底栏、抽屉、任务页等 8 个面都带 `backdrop-filter`，移动 WebView 上每帧重算背景，是切页掉帧的主要来源 — 事实②
+P2 时间轴时间文案 — 不足 60 秒的段也写完整起止，`18:49–18:49` 看不出差别还占一行 — 事实⑤
+P2 7 日趋势不可读 — 旧 24 小时横轴和列表看不出哪一天空、哪一天是今天 — 事实⑥
+
+**处置**
+
+新增 `FocusLink/src/mobile/perf-quiet.css` 并在 `main.tsx` 最后导入：`html[data-runtime='mobile-focus']` 下所有元素的动画/过渡压到 1ms、延迟 0ms、只播一次，保留 `animationend` 语义；8 个玻璃面 `backdrop-filter: none`，PC 端不受影响。统计页去掉旧 24 小时横轴和卡片化 KPI，改为吸顶范围条（今天/昨天/近 7 天/上个 7 天/近 30 天/上个 30 天/自定义）→ 今日英雄（大字时长 + 64px 环 + 次数/最长/空档）→ 今日时间轴（44px 行、264px 内滚、<60 秒只写开始时间）→ 近 7 日 7 列（空日 `—`）→ 「更多」折叠（摘要三行，展开任务投入/空档/时间构成）→ 逐条账本。`DashboardView` 仍 `memo`，本机 `pendingBundles` 与云端记录的合并逻辑保留。版本元数据同步到 1.11.8：`FocusLink/package.json`、`FocusLink/shared/version.ts`（`release-v1118`）、`FocusLink/android/app/build.gradle`（versionCode 1393）。
+
+**门禁**
+
+412×915 DPR2.625、9 段本机记录：统计页 1,025 CSS px（改前 2,145，-52%）、DOM 495（改前 564）、运行中动画 0（改前 7 个 `section-reveal`）、四页 `slowCount=0`、玻璃面 0；8 次切页 `commit` 0–1ms、`layout` 0、无长任务。契约：`mobilePerfQuietLayer.test.ts` 4 例、dashboard 相关 5 文件 63 例绿；`mobileTouchTargetContract.test.ts` 的 CSS 顺序追加 `perf-quiet.css`。复现：`node FocusLink/.tmp/mp/run.cjs`（`MP_URL` 加载 `dist-mobile`，`MP_MODE=session` 跑 9 段本机专注再截统计页；Electron 壳 `.tmp/mp/main.js`，HTTP 5599 / CDP 9631，viewport 412×915 DPR2.625），输出 `FocusLink/.tmp/mp/result.json`。本轮只落盘文档，未重跑 build/dist/全量门禁；华为 `adb connect 192.168.1.7:5555` 10060 超时，Windows 与小米同版装机待文档落盘后执行，三端门禁未闭合。
+
 ## 2026-12-01 · `FL-UI-20261201-MOBILE-V1117`：移动端切页瞬时、任务页单滚动、统计看板接本机记录（v1.11.7）
 
 **结论**
