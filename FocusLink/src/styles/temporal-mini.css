@@ -5,13 +5,21 @@
 .mini-window-shell {
   position: relative;
   overflow: hidden;
-  border: 1px solid rgb(var(--app-border-strong) / 0.85);
+  border: 1px solid rgb(var(--app-border-strong) / 0.46);
   border-radius: var(--radius-2xl);
-  background: rgb(var(--app-surface));
+  background:
+    linear-gradient(180deg, rgb(var(--app-highlight) / 0.07), transparent 46%),
+    rgb(var(--app-surface));
   color: rgb(var(--app-text));
+  /* 窗口尺寸就等于胶囊尺寸，且窗口是透明的：任何外阴影都会被窗口边界裁掉，
+     原来的 `0 8px 24px` 从来没有一个像素出现在屏幕上。立体感只能靠窗内受光棱
+     与底部暗边做出来——上亮、下暗、左右极轻，就是一枚被打磨过的倒角。 */
   box-shadow:
-    inset 0 1px 0 rgb(var(--app-highlight) / 0.12),
-    0 8px 24px rgb(0 0 0 / 0.4);
+    inset 0 1px 0 rgb(var(--app-highlight) / 0.42),
+    inset 1px 0 0 rgb(var(--app-highlight) / 0.12),
+    inset -1px 0 0 rgb(0 0 0 / 0.28),
+    inset 0 -1px 0 rgb(0 0 0 / 0.52),
+    inset 0 9px 14px -10px rgb(0 0 0 / 0.5);
   transition:
     width var(--mini-dock-transition-duration) var(--ease-fluid),
     height var(--mini-dock-transition-duration) var(--ease-fluid),
@@ -235,14 +243,18 @@
   -webkit-app-region: drag;
 }
 
+/* 收起态秒尺（v1.12.1）：4px 胶囊轨道 + 实心进度 + 2px 圆角游标。
+   先前是 3px、左右各让 14px 的细线，轨道在深色桌面上几乎不可见，读起来像
+   一条悬空的紫色下划线；给它一条能看见的轨道与一个明确的游标，才像仪器。 */
 .mini-edge-progress {
-  right: 14px;
+  right: 12px;
   bottom: 2px;
-  left: 14px;
-  height: 3px;
+  left: 12px;
+  height: 4px;
   border: 0;
   border-radius: var(--radius-pill);
   background: rgb(var(--app-border) / 0.4);
+  box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.38);
   overflow: hidden;
 }
 
@@ -283,8 +295,9 @@
   width: var(--mini-progress);
   overflow: hidden;
   /* 纯实心材料，内部一行刻度线都不留：材料本身就是「已流逝」。 */
-  background: linear-gradient(180deg, rgb(var(--app-accent) / 0.88), rgb(var(--app-accent)));
-  box-shadow: inset 0 1px 0 rgb(var(--app-surface) / 0.34);
+  background: linear-gradient(90deg, rgb(var(--app-accent) / 0.78), rgb(var(--app-accent)));
+  box-shadow: inset 0 1px 0 rgb(var(--app-highlight) / 0.22);
+  border-radius: var(--radius-pill);
 }
 
 .mini-second-rail.is-paused .mini-second-rail-fill {
@@ -310,6 +323,31 @@
   box-shadow:
     0 0 0 1px rgb(var(--app-pause) / 0.16),
     0 0 5px 1px rgb(var(--app-pause) / 0.24);
+}
+
+/* 收起态把前沿做成 2px 圆角游标：1px 细线在 4px 轨道上会被抗锯齿抹成灰色。 */
+.mini-edge-progress .mini-second-front {
+  top: 0;
+  bottom: 0;
+  left: calc(var(--mini-progress) - 2px);
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--app-highlight) / 0.72);
+  box-shadow: 0 0 4px 0 rgb(var(--app-accent) / 0.4);
+  transform: none;
+}
+
+.mini-edge-progress.is-paused .mini-second-front {
+  background: rgb(var(--app-highlight) / 0.62);
+  box-shadow: 0 0 4px 0 rgb(var(--app-pause) / 0.36);
+}
+
+.mini-edge-progress .mini-second-rail-fill {
+  border-radius: var(--radius-pill);
+}
+
+.mini-edge-progress.is-paused .mini-second-rail-fill {
+  background: linear-gradient(90deg, rgb(var(--app-pause) / 0.76), rgb(var(--app-pause)));
 }
 
 /* ─── 展开态：70px 外框；20px 上栏 + 48px 四象限控制台 ─── */
@@ -637,4 +675,165 @@
   .mini-secondary-button {
     transition: none;
   }
+}
+
+/* ─── v1.12.1：小窗排版与层级 ───────────────────────────────────────────────
+   小窗只有两个尺寸，任何「再塞一层卡片」的做法都会把字号压到 9px 以下。
+   这一节只做三件事：把信息分出主次、把数字对齐成仪器、把噪点压掉。
+   覆盖上文同名规则，集中在此，避免下次又散落回各自的段落。 */
+
+/* 收起态：标签退后、时间独占视觉重心、展开箭头只是提示不是按钮 */
+.mini-collapsed-content {
+  grid-template-columns: minmax(0, 1fr) 24px;
+  gap: 6px;
+  padding: 0 6px 4px 12px;
+}
+
+.mini-collapsed-current {
+  gap: 8px;
+}
+
+.mini-collapsed-label {
+  color: rgb(var(--app-text) / 0.6);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+}
+
+.mini-state-dot {
+  box-shadow:
+    0 0 0 2px rgb(var(--app-success) / 0.12),
+    0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+.mini-state-dot.bg-pause {
+  box-shadow:
+    0 0 0 2px rgb(var(--app-pause) / 0.12),
+    0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+.mini-collapsed-time {
+  color: rgb(var(--app-text) / 0.97);
+  font-size: 24px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.3);
+}
+
+.mini-collapsed-content .mini-icon-button {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  color: rgb(var(--app-text) / 0.42);
+}
+
+.mini-collapsed-content .mini-icon-button:hover {
+  background: rgb(var(--app-highlight) / 0.09);
+  color: rgb(var(--app-text) / 0.88);
+}
+
+/* 展开态：标题允许被右缘淡出截断，指标列右对齐成一把尺 */
+.mini-expanded-header {
+  border-bottom-color: rgb(var(--app-border) / 0.42);
+  background: rgb(var(--app-surface-2) / 0.15);
+}
+
+.mini-expanded-header .mini-state-badge {
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.mini-task-block {
+  position: relative;
+  mask-image: linear-gradient(90deg, #000 84%, transparent 100%);
+}
+
+.mini-task-title {
+  font-size: 9.5px;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+}
+
+.mini-focus-core {
+  grid-template-rows: 10px minmax(0, 1fr) 13px;
+  padding: 0 8px 1px 9px;
+}
+
+.mini-current-label {
+  color: rgb(var(--app-text) / 0.62);
+  font-size: 8px;
+  font-weight: 640;
+  letter-spacing: 0.06em;
+}
+
+.mini-window-running .mini-current-label {
+  color: rgb(var(--app-success) / 0.92);
+}
+
+.mini-window-paused .mini-current-label {
+  color: rgb(var(--app-pause) / 0.92);
+}
+
+.mini-expanded-time {
+  font-size: 24px;
+  font-weight: 640;
+  letter-spacing: -0.005em;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-side-console {
+  border-left-color: rgb(var(--app-border) / 0.42);
+  background: rgb(var(--app-surface-2) / 0.22);
+}
+
+.mini-metric {
+  gap: 4px;
+  padding: 0 6px;
+}
+
+.mini-metric span {
+  color: rgb(var(--app-text) / 0.58);
+  font-size: 8px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+}
+
+.mini-metric strong {
+  color: rgb(var(--app-text) / 0.94);
+  font-size: 10px;
+  font-weight: 640;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-expanded-footer {
+  border-top-color: rgb(var(--app-border) / 0.42);
+  padding: 0 2px;
+}
+
+.mini-action-dock {
+  height: 18px;
+  gap: 3px;
+}
+
+.mini-primary-button,
+.mini-secondary-button {
+  height: 18px;
+  gap: 4px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.mini-primary-button {
+  box-shadow:
+    inset 0 1px 0 rgb(var(--app-highlight) / 0.32),
+    0 1px 2px rgb(0 0 0 / 0.3);
+}
+
+.mini-secondary-button {
+  border: 1px solid rgb(var(--app-border) / 0.6);
+  background: rgb(var(--app-surface-2) / 0.5);
 }

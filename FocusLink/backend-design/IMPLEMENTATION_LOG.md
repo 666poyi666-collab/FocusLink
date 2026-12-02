@@ -1,5 +1,44 @@
 # FocusLink 实施日志
 
+## 2026-12-02 · `FL-UI-20261202-MINI-SHELL-V1121`：小窗外阴影失效、秒轨与展开态排版（v1.12.1）
+
+**结论**
+
+小窗看起来「没有阴影、整体偏平」不是配色问题：窗口尺寸就等于胶囊尺寸（收起 184×44 / 展开 256×70）且窗口透明，CSS 里那条 `0 8px 24px` 外阴影被窗口边界整块裁掉，从来没有一个像素出现在屏幕上；秒轨又只有 3px、左右各让 14px，在深色桌面上轨道不可见，读成一条悬空的紫线。本轮把立体感改成窗内倒角、把秒轨做成能看见的 4px 胶囊轨道与 2px 游标，并重排展开态的字号与数字对齐。状态：已完成（三端装机见下方门禁）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 两个窗口尺寸即内容尺寸：收起 184×44、展开 256×70；窗口 `transparent: true`、`frame: false`、`resizable: false` | `FocusLink/shared/miniWindowLayout.ts:15-16`；`FocusLink/electron/main.ts:607-633` | 证据记录 |
+| ② | 旧外壳仍写着外阴影 `0 8px 24px rgb(0 0 0 / 0.4)` 与 `border-strong / 0.85` 亮边 | `FocusLink/src/styles/temporal-mini.css:8-14`（本轮已改） | 证据记录 |
+| ③ | 秒轨 3px、左右各让 14px；轨道 `border / 0.4`，在深色桌面上几乎不可见 | 改前抓图 `.tmp/mini/out/mini-tune-collapsed-1b1b1f.png` | 实测 |
+| ④ | 只去边框（v2 候选）后胶囊与深色桌面分离度不足，边界消失 | `.tmp/mini/out/mini-tune-collapsed-1b1b1f.png`（v2 覆写同一路径） | 实测 |
+| ⑤ | 窗内倒角 + 4px 轨道 + 2px 游标的成品：dev 构建真实窗口取图，轨道、游标、上缘高光均可见 | `.tmp/mini/out/mini-base-1796189139997.png`（276×66，DPR 1.5） | 实测 |
+| ⑥ | 展开态改前：指标列数字不齐、标题硬截断、按钮 17px | `.tmp/mini/out/mini-base-1796189131235.png`（384×105） | 实测 |
+| ⑦ | 新增契约 5 例：外阴影必须全为 `inset`、边框透明度上限 0.6、4px 轨道 + 2px 游标、三处 `tabular-nums`、尺寸未变 | `FocusLink/tests/miniWindowShellDepth.test.ts` | 实测 |
+| ⑧ | 全量 `npm test` 190 文件 / 1665 用例全绿（2026-12-02 13:26） | `npm test` 输出 | 实测 |
+
+**问题**
+
+- P1 外阴影从未生效 — 深色桌面下胶囊缺少立体与分离，只剩一圈亮边 — ①②
+- P1 秒轨不可辨 — 3px 细线读成悬空紫线，看不出「这一分钟走了多少」 — ③
+- P2 展开态层级弱 — 指标数字不齐、标题硬截断、按钮偏小 — ⑥
+- P2 契约缺位 — 没有任何测试约束小窗的立体与轨道几何，下一轮仍可能写回外阴影 — ⑦
+
+**处置**
+
+- 外壳：删除外阴影，改五层 `inset`（上 0.42 高光 / 下 0.52 暗边 / 左右极轻 / 9px 内环境光），边框降到 `border-strong / 0.46`，并留注释说明「窗口=胶囊、外阴影必被裁」。
+- 秒轨：`.mini-edge-progress` 改 4px、左右 12px、胶囊圆角、`border / 0.4` 轨道 + 内阴影；填充改横向渐变并圆角；`.mini-second-front` 在收起态改 2px 圆角游标（`left: calc(var(--mini-progress) - 2px)`），暂停态换 `pause` 色。
+- 展开态：`tabular-nums` 覆盖三处数字、指标列右对齐、按钮 18px / 圆角 6px、标题右缘 84% 淡出。
+- 版本：1.12.1 / Android `versionCode 1396` / `release-v1121`。
+
+**门禁**
+
+- `npm run format:check` 0、`npm run lint` 0、`npm run typecheck` 0、`npm test` 190 文件 / 1665 用例全绿。
+- 三端安装回读与本地产物 SHA256 见 `release-v1121/RELEASE_NOTES.md`。
+- 遗留：真实外投影需要窗口放大留透明边（改 `shared/miniWindowLayout.ts` 两个固定尺寸与吸附计算），本轮未动，作为待决项。
+
 ## 2026-12-02 · `FL-UI-20261202-PC-RIBBON-V1120`：时间之带刻度连续化与重绘预算（v1.12.0）
 
 **结论**
