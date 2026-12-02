@@ -1,3 +1,8 @@
+> 发布日期：2026-12-02
+> 对应提交：`3519920`
+> 发布类型：候选补丁
+> 验证状态：三端未齐（Windows / 小米 1.12.1 已回读；华为平板 2026-12-02 13:34 不可达）
+
 # FocusLink 1.12.1
 
 ## 本次改动
@@ -13,7 +18,7 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 收起态抓图（DPR 1.5） | 276×66 px（184×44 CSS），轨道/游标/上缘高光均可见 |
+| 收起态抓图（DPR 1.5） | 276×66 px（184×44 CSS），轨道、游标、上缘高光均可见 |
 | 展开态抓图（DPR 1.5） | 384×105 px（256×70 CSS），指标列右对齐、按钮 18px |
 | 源码门禁 | `format:check` 0、`lint` 0、`typecheck` 0、`npm test` 190 文件 / 1665 用例全绿 |
 | 新增契约 | `tests/miniWindowShellDepth.test.ts`（5 例） |
@@ -21,21 +26,23 @@
 ## 验证
 
 - 新增契约钉住：外壳阴影必须全部是 `inset`（外阴影必然被窗口裁掉）、边框透明度上限 0.6、秒轨 4px 胶囊 + 2px 游标、三处 `tabular-nums`、窗口尺寸仍是 184×44 / 256×70。
-- Windows / 小米 / 华为三端安装回读见下方矩阵。
+- Windows：静默覆盖安装，回读 `DisplayVersion=1.12.1`、`FileVersion=1.12.1`；`smoke:window-visible:launch` 与 `verify:packaged` 通过。
+- 小米 22041216C：`versionCode=1396`、`versionName=1.12.1`。
+- 华为 DBY-W09：本轮未装——2026-12-02 13:34 平板不在线（`ping` 无响应，`adb connect 192.168.1.6/7/8/9:5555` 全部 10060），门禁未闭合。
 
 ## 已知限制
 
-- 真正的投影仍然不可能出现在当前窗口尺寸里：要拿到外阴影，必须把窗口放大留出透明边（例如 196×56 / 268×82），这会改动 `shared/miniWindowLayout.ts` 的两个固定尺寸与吸附/贴边计算，本轮没有动。
+- 真正的投影仍然不可能出现在当前窗口尺寸里：要拿到外阴影，必须把窗口放大留出透明边（例如 196×56 / 268×82），这会改动 `shared/miniWindowLayout.ts` 的两个固定尺寸与吸附 / 贴边计算，本轮没有动。
 
 ## 产物
 
-- `FocusLink-1.12.1-x64.exe` — SHA256 `<待生成>`
-- `FocusLink-1.12.1-x64-portable.exe` — SHA256 `<待生成>`
+- `FocusLink-1.12.1-x64-portable.exe` — SHA256 `34ee01cb6644c45b63a2a9798da24f9adddce867b03aa7ef01aedae14380a188`
+- `FocusLink-1.12.1-x64.exe` — SHA256 `38e5f4bffa757ad871af8563514a0824bc51f79a420c3a0d6994d60777f3b60e`
 
 ## 三端安装矩阵
 
 | 端 | 版本 | 回读 |
 | --- | --- | --- |
-| Windows x64 | 1.12.1 | `<待回读>` |
-| 小米 22041216C | 1.12.1 | `<待回读>` |
-| 华为 DBY-W09 | 1.12.1 | `<待回读>` |
+| Windows x64 | 1.12.1 | `DisplayVersion=1.12.1`、`FileVersion=1.12.1`、`ProductVersion=1.12.1.0` |
+| 小米 22041216C | 1.12.1 | `versionCode=1396`、`versionName=1.12.1` |
+| 华为 DBY-W09 | 未安装 | 2026-12-02 13:34 不可达（ping 无响应、adb 10060） |
