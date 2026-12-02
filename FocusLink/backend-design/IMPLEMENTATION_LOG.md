@@ -4,7 +4,7 @@
 
 **结论**
 
-v1.11.8 的静默层只清掉了 CSS 动画，真机切页仍在建 DOM：条件渲染的统计/设置/任务页每次切过去都要重新挂载（任务页 112 节点、统计页近 500 节点），小米 22041216C 上点标签到出第一帧要 29–104ms，用户读成「动画莫名、像在重新加载」。本轮把四个标签页改成「首次进入即常驻、切走只 `hidden`」，并在首屏稳定后用 `requestIdleCallback` 预挂载没去过的页面。同一台机实测「点击 → 首帧」从 29.5/49.2/60.2/104ms（统计/设置/专注/任务）降到稳态 12–22ms，最慢的冷启动首切仍有一次 98.6ms / 102ms 长任务。本轮还把 `APP_DISPLAY_VERSION` 从 1.11.6 补到与 `APP_VERSION` 一致（v1.11.8 的设置页在真机上显示的是 v1.11.6），并加 `tests/versionConsistency.test.ts` 钉死四处版本号。状态：进行中（华为平板仍 10060 不可达，三端门禁未闭合）。
+v1.11.8 的静默层只清掉了 CSS 动画，真机切页仍在建 DOM：条件渲染的统计/设置/任务页每次切过去都要重新挂载（任务页 112 节点、统计页近 500 节点），小米 22041216C 上点标签到出第一帧要 29–104ms，用户读成「动画莫名、像在重新加载」。本轮把四个标签页改成「首次进入即常驻、切走只 `hidden`」，并在首屏稳定后用 `requestIdleCallback` 预挂载没去过的页面。同一台机实测「点击 → 首帧」从 29.5/49.2/60.2/104ms（统计/设置/专注/任务）降到稳态 12–22ms，最慢的冷启动首切仍有一次 98.6ms / 102ms 长任务。本轮还把 `APP_DISPLAY_VERSION` 从 1.11.6 补到与 `APP_VERSION` 一致（v1.11.8 的设置页在真机上显示的是 v1.11.6），并加 `tests/versionConsistency.test.ts` 钉死四处版本号。状态：已完成（2026-12-02 华为平板补装 1.11.9，三端同版门禁闭合）。
 
 **事实**
 
@@ -19,7 +19,8 @@ v1.11.8 的静默层只清掉了 CSS 动画，真机切页仍在建 DOM：条件
 | ⑦ | 小米真机看板为空态属于真实空态：本机 5 条待同步会话最近一条 `endedAt` 为 2026-11-12（约 19 天前），云端 166 条账本同样不在近 7 天 | `probe-phone.cjs` 读 IndexedDB `focuslink-mobile-preview`（`bundleCount=166`、`pendingCount=5`） | 实测 |
 | ⑧ | 版本与装机：1.11.9 / versionCode 1394 / `release-v1119`；Windows `DisplayVersion=1.11.9`、`FileVersion=1.11.9`、`ProductVersion=1.11.9.0`，`smoke:window-visible:launch` 通过，`verify:packaged` PASS（`version=1.11.9`）；小米 `versionCode=1394`、`versionName=1.11.9` | `FocusLink/package.json:3`；`FocusLink/shared/version.ts:5-7`；`FocusLink/android/app/build.gradle:42-43`；安装回读命令输出 | 实测 |
 | ⑨ | 全量门禁：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 188 文件 / 1657 用例全绿 | `npm test` 输出（2026-12-01 19:27） | 实测 |
-| ⑩ | 华为平板 DBY-W09 `adb connect 192.168.1.6/7:5555` 仍 10060 超时，本轮无法补装 | 命令输出（2026-12-01 19:33） | 实测 |
+| ⑩ | 华为平板 DBY-W09 于 2026-12-02 连上并补装：`adb install -r` Success，回读 `versionCode=1394`、`versionName=1.11.9`（原 1.11.1/1386），`am start -W` 冷启 `TotalTime=894ms` | 命令输出（2026-12-02 11:59–12:00） | 实测 |
+| ⑪ | 华为平板 CSS 视口 1024×608（DPR 2.5），专注页内容高 768 CSS px，文档可滚 361px；首屏只能看到计时与按钮，时间之带下半段要下滚才出现，小米 412×915 无此问题 | `probe-viewport.cjs` 读 `window.innerWidth/innerHeight` 与 `.focus-console` 盒（2026-12-02 12:01） | 实测 |
 
 **问题**
 
@@ -28,6 +29,7 @@ P1 设置页版本号漂移 — `APP_DISPLAY_VERSION` 停在 1.11.6，1.11.8 安
 P2 冷启动首切任务页仍有 98.6ms 首帧 — 预挂载在空闲回调里完成，冷启动立刻切过去时页面还没建好 — 事实②④
 P2 动画清干净后仍有掉帧 — `gfxinfo` 96 帧中 52 帧超预算，`Slow UI thread` 34 次，说明成本在布局与绘制而非动画 — 事实④
 P3 常驻面板抬高基础节点数 — 每页 587–589 节点（原 495），换来切页免挂载，仍在预算内 — 事实⑤
+P3 平板短视口首屏看不全时间之带 — 1024×608 下专注页 768 CSS px，需下滚 361px，属宽屏短高适配未做 — 事实⑪
 
 **处置**
 
@@ -35,7 +37,7 @@ P3 常驻面板抬高基础节点数 — 每页 587–589 节点（原 495），
 
 **门禁**
 
-源码：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 188 文件 / 1657 用例全绿。构建：`npm run build:web` 2.62s；`npm run dist` 产出 `release-v1119/FocusLink-1.11.9-x64.exe`（125,738,969 B，SHA256 `d3584c5c…73a8dce`）与 `FocusLink-1.11.9-x64-portable.exe`（125,513,907 B，SHA256 `79d9c43a…5b1b98038`）。装机：Windows 静默覆盖后回读 `DisplayVersion=1.11.9`、`FileVersion=1.11.9`、`ProductVersion=1.11.9.0`，`smoke:window-visible:launch` 通过（pid 46408 / handle 19598156 / 实例已回收），`verify:packaged` PASS（`version=1.11.9 commit=e93ee51-dirty`）；小米 192.168.1.5:5555 `adb install -r` Success，回读 `versionCode=1394`、`versionName=1.11.9`。华为 DBY-W09 仍 10060 超时，三端矩阵缺一行，本轮不得标记为已发布。复现：`node FocusLink/.tmp/mp/run.cjs`（412×915 DPR2.625）看整页与动画计数；真机用 `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>` 接 WebView CDP，跑 `FocusLink/.tmp/mp/probe6.cjs` 读「点击 → 首帧」。
+源码：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 188 文件 / 1657 用例全绿。构建：`npm run build:web` 2.62s；`npm run dist` 产出 `release-v1119/FocusLink-1.11.9-x64.exe`（125,738,969 B，SHA256 `d3584c5c…73a8dce`）与 `FocusLink-1.11.9-x64-portable.exe`（125,513,907 B，SHA256 `79d9c43a…5b1b98038`）。装机：Windows 静默覆盖后回读 `DisplayVersion=1.11.9`、`FileVersion=1.11.9`、`ProductVersion=1.11.9.0`，`smoke:window-visible:launch` 通过（pid 46408 / handle 19598156 / 实例已回收），`verify:packaged` PASS（`version=1.11.9 commit=e93ee51-dirty`）；小米 192.168.1.5:5555 `adb install -r` Success，回读 `versionCode=1394`、`versionName=1.11.9`。华为 DBY-W09 于 2026-12-02 补装成功，回读 `versionCode=1394`、`versionName=1.11.9`，`am start -W` 冷启 894ms；三端同版矩阵闭合。复现：`node FocusLink/.tmp/mp/run.cjs`（412×915 DPR2.625）看整页与动画计数；真机用 `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>` 接 WebView CDP，跑 `FocusLink/.tmp/mp/probe6.cjs` 读「点击 → 首帧」。
 
 ## 2026-12-01 · `FL-UI-20261201-MOBILE-V1118`：移动静默层与统计看板 3.0 重做（v1.11.8）
 
