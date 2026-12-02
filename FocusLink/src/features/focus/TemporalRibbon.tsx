@@ -254,6 +254,14 @@ export function TemporalRibbon({
        远低于可辨阈值；也不会像「整秒才画一帧」那样在秒边界留下约 6.7px 的硬跳。 */
     const PAUSE_STEADY_FRAME_MS = 32;
     let lastDrawAtMs = 0;
+    /* 运动预算（v1.12.0）：连续镜头只在画面真的移动了 MIN_CAMERA_STEP_PX 才重绘。
+       实测意义：近景每秒只走约 8px，165Hz 屏上逐帧重绘等于每帧 0.05px——像素级没有
+       新信息，却把主线程整段占住，挤掉同一帧里账本、秒表和活动条的重排。按位移预算
+       触发后，165Hz 上约每 15ms 重绘一次（≈66fps），60Hz 屏不受影响，视觉上无差别；
+       变焦、暂停离子和结束退场仍然满帧，因为它们每一帧都在改变形状而不是只平移。 */
+    const MIN_CAMERA_STEP_PX = 0.12;
+    let lastDrawWallMs = 0;
+    let lastFrameWasBusy = true;
     /* 上一次实际重绘时是否处于「暂停且过渡已收敛」，决定当前这帧要不要走节流。 */
     let pausedConverged = false;
     let paintStyle = readBandPaintStyle();
@@ -325,9 +333,25 @@ export function TemporalRibbon({
         schedule();
         return;
       }
-      lastDrawAtMs = timestamp;
-
       const wallNowMs = Date.now();
+      const cameraScale = Math.abs(engineRef.current.scale);
+      const movedPx =
+        lastDrawWallMs === 0 || !Number.isFinite(cameraScale) || cameraScale <= 0
+          ? Number.POSITIVE_INFINITY
+          : (cameraScale * (wallNowMs - lastDrawWallMs)) / 1000;
+      if (
+        !reducedMotion &&
+        currentState === 'running' &&
+        engineRef.current.zoom === null &&
+        !lastFrameWasBusy &&
+        movedPx < MIN_CAMERA_STEP_PX
+      ) {
+        schedule();
+        return;
+      }
+      lastDrawAtMs = timestamp;
+      lastDrawWallMs = wallNowMs;
+
       const needsNextFrame = renderBand(context, engineRef.current, {
         snapshot: snapshotRef.current,
         state: currentState,
@@ -339,6 +363,9 @@ export function TemporalRibbon({
         viewport,
       });
       pausedConverged = currentState === 'paused' && !needsNextFrame;
+      /* 这一帧是否还有形状在变（变焦 / 离子 / 结束退场）。有的话下一帧必须满帧，
+         不能被上面的位移预算挡掉，否则变焦会退化成 66fps 的阶梯。 */
+      lastFrameWasBusy = needsNextFrame;
 
       if (!reducedMotion && (currentState === 'running' || currentState === 'paused')) {
         // 暂停稳态由上面的闸门降频；running 与暂停过渡期仍是满帧。
@@ -671,12 +698,16 @@ function renderBand(
        'crossfade'  旧步长淡出、新步长淡入，重叠一段时间
        'continuous' 步长按对数连续映射，永不跳档（一档淡出时下一档已淡入）
      生产默认 'ladder'；对比时由 __flTickMode 注入。 */
+  /* 默认走连续映射（v1.12.0）。
+     以前默认 'ladder'：步长直接从阶梯表里跳档，820ms 变焦里整层刻度会被成批换掉，
+     读起来是「一下一下地抖」。'continuous' 让两档按对数距离同时存在、权重合计恒为 1，
+     全程没有硬切；诊断时仍可用 __flTickMode 显式切回 'ladder' 或 'crossfade'。 */
   const tickMode =
-    (globalThis as { __flTickMode?: string }).__flTickMode === 'crossfade'
-      ? 'crossfade'
-      : (globalThis as { __flTickMode?: string }).__flTickMode === 'continuous'
-        ? 'continuous'
-        : 'ladder';
+    (globalThis as { __flTickMode?: string }).__flTickMode === 'ladder'
+      ? 'ladder'
+      : (globalThis as { __flTickMode?: string }).__flTickMode === 'crossfade'
+        ? 'crossfade'
+        : 'continuous';
   const zoomPrevStep = engine.zoom && zooming ? overviewTickStepSec(engine.zoom.from) : undefined;
   const zoomProgress = engine.zoom
     ? Math.min(1, Math.max(0, (performance.now() - engine.zoom.start) / engine.zoom.duration))

@@ -1,5 +1,36 @@
 # FocusLink 实施日志
 
+## 2026-12-02 · `FL-UI-20261202-PC-RIBBON-V1120`：时间之带刻度连续化与重绘预算（v1.12.0）
+
+**结论**
+
+PC 专注页的时间之带没有掉帧，问题在「白画」与「跳档」：165Hz 屏上它每秒重绘约 154 次，而近景镜头每秒只走约 8px（每帧 0.05px），主线程被无信息量的重绘占住；总览刻度默认 `ladder`，820ms 变焦里整层刻度成批换档，读起来一下一下地抖。本轮把总览刻度默认改成连续映射，并给连续镜头加位移预算（移动不足 0.12px 不重绘），变焦/离子/退场仍满帧。状态：已完成。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 时间之带是 canvas 逐帧重绘：rAF 连续调度、每帧 `clearRect` + 轨道 + 材料两遍 + 刻度 + 指针 | `FocusLink/src/features/focus/TemporalRibbon.tsx:317-380` | 实测 |
+| ② | 165Hz 屏上实测每秒 `clearRect` 153 次，rAF 间隔 p50 6.4ms；主窗口视图 1240×802、DPR 1.5、画布 1163×139 CSS（1745×209 px） | `.tmp/pc/probe-ribbon-draws.cjs`（2026-12-02 12:29） | 实测 |
+| ③ | CPU 采样 3.5s：空闲 59.9%、浏览器内部 34.6%、`fillRect` 0.8%、`fillText` 0.5%、`addColorStop` 0.2% | `Profile.stop` 直方图（`.tmp/pc/profile.json`） | 实测 |
+| ④ | 6 秒窗口主线程：改前 `TaskDuration` 616ms / `RecalcStyle` 142ms / `Script` 31ms；改后 350ms / 34ms / 112ms（单次采样） | `Performance.getMetrics` 前后差值（`.tmp/pc/measure-live.cjs`） | 实测 |
+| ⑤ | 改后 rAF 间隔 p50 6.3ms、p95 6.3ms、max 12.6–24.9ms，长任务 0，超 33ms 帧 0 | 同上 6 秒采样 | 实测 |
+| ⑥ | 总览刻度三模式原先默认 `ladder`；`continuous` 的实现已存在但只能靠 `__flTickMode` 打开 | `FocusLink/src/features/focus/TemporalRibbon.tsx:674-690`（改前） | 证据记录 |
+| ⑦ | 全量门禁：`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 189 文件 / 1660 用例全绿 | `npm test` 输出（2026-12-02 12:55） | 实测 |
+
+**问题**
+
+P2 连续镜头逐帧重绘 — 165Hz 上 153 次/秒，每帧位移 0.05px，纯属占主线程 — 事实②③
+P2 总览刻度跳档 — 820ms 变焦内整层刻度成批换位，用户读成「震动、不成熟」 — 事实⑥
+P3 采样噪声 — `ScriptDuration` 31→112ms 是单次采样，连续映射要同时画两档刻度，成本略升但总量仍低于 2% — 事实④
+
+**处置**
+
+`TemporalRibbon.tsx` 两处：①`tickMode` 默认改为 `continuous`，`__flTickMode` 仍可显式回退 `ladder` / `crossfade`；②draw 循环加 `MIN_CAMERA_STEP_PX = 0.12` 的位移预算，仅在 `running`、无变焦、上一帧不是「忙帧」时生效，用 `lastFrameWasBusy` 承接 `renderBand` 返回的 `zooming || ashAlive`，保证变焦、暂停离子、结束退场满帧。新增 `tests/desktopRibbonMotionBudget.test.ts` 3 例钉住上述契约与「诊断全局不得进生产路径」。诊断用的 `__flRibbonFrame` 与 `data-gate` 已在提交前删除。
+
+**门禁**
+
+`format:check` 0、`lint` 0、`typecheck` 0、`npm test` 189 文件 / 1660 用例全绿；`npm run build` 5.7s；`npm run dist` 产出 `release-v1120/FocusLink-1.12.0-x64.exe` 与便携版；Windows 静默覆盖回读 `DisplayVersion=1.12.0`；`smoke:window-visible:launch` 与 `verify:packaged` 通过；小米/华为 `adb install -r` 回读 `versionCode=1395`、`versionName=1.12.0`。复现：`node .tmp/pc/serve.cjs 5175` 静态服务 `dist/`，再用 `electron . --remote-debugging-port=9631 --disable-gpu --in-process-gpu` 起隔离实例（`FOXLINK_DISABLE_BUSINESS_API=1`，避免与已安装实例抢 18770）。
 ## 2026-12-01 · `FL-UI-20261201-MOBILE-V1119`：移动四页常驻与切页耗时收敛（v1.11.9）
 
 **结论**
