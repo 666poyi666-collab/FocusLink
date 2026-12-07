@@ -1,5 +1,35 @@
 # FocusLink 实施日志
 
+## 2026-12-07 · `FL-REQ-20261207-SEGMENT-STATS` · v1.12.5 装机回读
+
+**结论**
+
+用户指定的 Windows 与小米均已更新至 v1.12.5。三端门禁因华为平板缺席而阻塞。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | Windows 静默安装退出码 0，卸载注册表和 EXE 同为 1.12.5 | `release-v1125/RELEASE_NOTES.md:20` | 实测 |
+| ② | 小米覆盖安装回读 1.12.5 / 1400，冷启动成功，4 项隔离账本仪器测试通过 | `release-v1125/RELEASE_NOTES.md:21` | 实测 |
+| ③ | Windows 于北京时间 15:26:46 出现主窗，PID 21068、句柄 133140，同一 PID 的日志记录 `visible:true`。脚本的测试 PID 27720 已回收 | `FocusLink/scripts/smoke/launch-and-verify-main-window.cjs:13` | 实测 |
+| ④ | 解包版和便携版在桌面会话均回读 1.12.5、源码提交 `e9b9297`、界面外壳与暂停色，两个隔离启动 PID 均已回收 | `FocusLink/scripts/verify/packaged-startup.mjs:449` | 实测 |
+| ⑤ | 196 个测试文件中的 1718 项测试通过，72 项跨设备合同通过，Android 单元、Lint 与 APK 构建通过 | `FocusLink/backend-design/TEST_AND_RELEASE.md:43` | 实测 |
+| ⑥ | 安装版 125.70 MB、便携版 125.48 MB、app.asar 33.52 MB，来自产物文件大小。打包前后 LFS 暂存均为 0 字节 | `release-v1125/RELEASE_NOTES.md:36` | 实测 |
+| ⑦ | ADB 回读只发现小米 22041216C | `release-v1125/RELEASE_NOTES.md:22` | 实测 |
+
+**问题**
+
+- P1 华为平板缺席 — 三端同版验证阻塞 — ⑦
+- P2 Windows 脚本启动环境失败 — 新旧 EXE 均在脚本环境于页面启动前退出，实际可见性由桌面窗口与同 PID 日志复核 — ③④
+
+**改动**
+
+- `release-v1125/RELEASE_NOTES.md` — 记录两端覆盖安装、桌面启动复核和产物校验值。
+- `FocusLink/scripts/maintenance/clean-temp-data.mjs` — 通过 Windows 原生解析路径检测 junction。
+- `FocusLink/android/app/src/main/java/app/focuslink/mobile/` — 按系统版本调用通知渠道和窗口 API，旧系统沿用权限设置入口。
+- `FocusLink/vite.config.ts` — 构建读入从干净提交生成的版本文件。与候选提交核对了 739 个构建输入文件。
+
 ## 2026-12-07 · `FL-REQ-20261207-SEGMENT-STATS` · 单独删除专注片段与跨端统计
 
 **结论**
