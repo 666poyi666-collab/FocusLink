@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
-import { CalendarDays, Play } from 'lucide-react';
+import { CalendarDays, Play, RefreshCw } from 'lucide-react';
 import type { DayLedgerAnalytics } from '@shared/dayLedgerAnalytics';
 import type { SyncedTask } from '@shared/sync/taskSnapshotProtocol';
 import {
@@ -71,6 +71,10 @@ interface DashboardViewProps {
   referenceNow?: number;
   /** 空态入口：切到专注页；由外壳注入，统计页自己不改导航。 */
   onStartFocus?: () => void;
+  /** 空态入口：手动拉一次云端账本。手机上的历史数据只能靠这次拉取补上。 */
+  onRequestSync?: () => void;
+  syncBusy?: boolean;
+  pendingUploadCount?: number;
 }
 
 export const DashboardView = memo(function DashboardView({
@@ -81,6 +85,9 @@ export const DashboardView = memo(function DashboardView({
   cursor,
   referenceNow = Date.now(),
   onStartFocus,
+  onRequestSync,
+  syncBusy = false,
+  pendingUploadCount = 0,
 }: DashboardViewProps) {
   const defaultBounds = useMemo(() => mobileStatsRange('7d', referenceNow), [referenceNow]);
   const [range, setRange] = useState<DashboardRangeChoice>('7d');
@@ -89,7 +96,7 @@ export const DashboardView = memo(function DashboardView({
   const [expanded, setExpanded] = useState(false);
   const [pendingRecords, setPendingRecords] = useState<readonly PendingDeviceSyncBundle[]>([]);
 
-  // 本机队列存在 IndexedDB 里，进页面时异步读一次；读失败只影响本机来源，不挡住云端统计。
+  // 页面会预挂载并常驻。本机结束专注时，即使没有云端响应，也要重新读取队列。
   useEffect(() => {
     let cancelled = false;
     void readPendingDeviceSyncBundles()
@@ -102,7 +109,7 @@ export const DashboardView = memo(function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [records]);
+  }, [pendingUploadCount, records]);
 
   const mergedRecords = useMemo(
     () => mergeMobileDashboardRecords(records, pendingRecords),
@@ -135,14 +142,10 @@ export const DashboardView = memo(function DashboardView({
       ),
     [mergedRecords, referenceNow],
   );
+  const todayBounds = useMemo(() => mobileStatsRange('today', referenceNow), [referenceNow]);
   const todayAnalytics = useMemo(
-    () =>
-      buildMobileDashboardInRange(
-        mergedRecords,
-        mobileStatsRange('today', referenceNow),
-        referenceNow,
-      ),
-    [mergedRecords, referenceNow],
+    () => buildMobileDashboardInRange(mergedRecords, todayBounds, referenceNow),
+    [mergedRecords, referenceNow, todayBounds],
   );
   const selectedLedger = useMemo(
     () => selectMobileDashboardLedger(rangeAnalytics.dayLedgers, null),
@@ -167,65 +170,64 @@ export const DashboardView = memo(function DashboardView({
   const hasFocusData = dashboardFocus > 0 || dashboardPause > 0 || analytics.activeDays > 0;
 
   const todayKey = dayKey(referenceNow);
-  const todayRecords = useMemo(
+  const todayFocusBySession = useMemo(
     () =>
-      mergedRecords
-        .filter(
-          (record) =>
-            record.bundle.session.status === 'finished' &&
-            dayKey(record.bundle.session.startedAt) === todayKey,
-        )
-        .sort(
-          (left, right) =>
-            sessionSortKey(right.bundle.session) - sessionSortKey(left.bundle.session),
-        ),
-    [mergedRecords, todayKey],
+      new Map(
+        todayAnalytics.sessionActive
+          .filter(({ activeMs }) => activeMs > 0)
+          .map(({ sessionId, activeMs }) => [sessionId, activeMs]),
+      ),
+    [todayAnalytics.sessionActive],
   );
-  const todaySessionCount = todayRecords.length;
+  const todaySessionCount = todayFocusBySession.size;
   const todayLongestMs = useMemo(
     () =>
-      todayRecords.reduce(
-        (longest, record) => Math.max(longest, record.bundle.session.activeElapsedMs),
+      todayAnalytics.sessionActive.reduce(
+        (longest, { activeMs }) => Math.max(longest, activeMs),
         0,
       ),
-    [todayRecords],
+    [todayAnalytics.sessionActive],
   );
   const timelineRows = useMemo<DashboardTimelineRow[]>(
     () =>
-      todayRecords.map((record) => {
-        const session = record.bundle.session;
-        const endedAt = session.endedAt ?? session.startedAt + Math.max(1, session.wallElapsedMs);
-        return {
-          key: record.cacheKey,
-          time: formatTimelineTime(session.startedAt, endedAt, session.activeElapsedMs),
-          title: sessionTaskTitle(record),
-          duration: formatDurationText(Math.max(0, session.activeElapsedMs)),
-          origin: record.origin,
-          syncLabel: mobileDashboardRecordSyncLabel(record),
-          syncTone: mobileDashboardRecordSyncTone(record),
-        };
-      }),
-    [todayRecords],
+      mergedRecords
+        .filter((record) => todayFocusBySession.has(record.entityId))
+        .sort(
+          (left, right) =>
+            sessionSortKey(right.bundle.session) - sessionSortKey(left.bundle.session),
+        )
+        .map((record) => {
+          const session = record.bundle.session;
+          const startedAt = Math.max(todayBounds.start, session.startedAt);
+          const endedAt = Math.min(todayBounds.end, sessionSortKey(session));
+          const activeMs = todayFocusBySession.get(session.id) ?? 0;
+          return {
+            key: record.cacheKey,
+            time: formatTimelineTime(startedAt, endedAt, activeMs),
+            title: sessionTaskTitle(record),
+            duration: formatDurationText(activeMs),
+            origin: record.origin,
+            syncLabel: mobileDashboardRecordSyncLabel(record),
+            syncTone: mobileDashboardRecordSyncTone(record),
+          };
+        }),
+    [mergedRecords, todayBounds, todayFocusBySession],
   );
   const weekRows = useMemo<DashboardWeekRow[]>(() => {
-    const ledgers = weeklyAnalytics.dayLedgers;
-    const maxFocus = Math.max(
-      1,
-      ...ledgers.map((ledger) => ledger.totals.focusMs + ledger.totals.estimatedFocusMs),
-    );
-    return ledgers.map((ledger) => {
-      const focusMs = ledger.totals.focusMs + ledger.totals.estimatedFocusMs;
+    const days = weeklyAnalytics.daily;
+    const maxFocus = Math.max(1, ...days.map((day) => day.activeMs));
+    return days.map(({ date, activeMs: focusMs }) => {
       const percent = focusMs > 0 ? Math.max(2, Math.round((focusMs / maxFocus) * 100)) : 0;
       return {
-        key: ledger.date,
-        label: formatWeekdayShort(ledger.date),
+        key: date,
+        label: formatWeekdayShort(date),
         duration: focusMs > 0 ? formatDurationText(focusMs, { seconds: true }) : '—',
         percent,
-        isToday: ledger.date === todayKey,
+        isToday: date === todayKey,
         hasData: focusMs > 0,
       };
     });
-  }, [todayKey, weeklyAnalytics.dayLedgers]);
+  }, [todayKey, weeklyAnalytics.daily]);
   const visibleRecords = useMemo(
     () =>
       mergedRecords.filter((record) =>
@@ -276,6 +278,30 @@ export const DashboardView = memo(function DashboardView({
       ? `本机 ${syncSummary.local} 段 · ${localStates.length > 0 ? localStates.join(' · ') : '未同步'} · 只在本机`
       : null;
   const allEmpty = mergedRecords.length === 0;
+  /* 范围空、但账本里有更早的记录时，必须把「最近一条在哪天」说出来（v1.12.2）。
+     只写「这个时间范围内没有记录」会把用户推向「手机坏了」的结论，
+     而真实原因是这台手机拿到的账本比电脑晚。 */
+  const latestRecordAt = useMemo(() => {
+    let latest = 0;
+    for (const record of mergedRecords) {
+      const session = record.bundle.session;
+      const endedAt = session.endedAt ?? session.startedAt + Math.max(1, session.wallElapsedMs);
+      if (endedAt > latest) latest = endedAt;
+    }
+    return latest > 0 ? latest : null;
+  }, [mergedRecords]);
+  /* 数据来源与新鲜度必须写在页面上（v1.12.2）。
+     手机读的是「云端已确认账本 + 本机待上传队列」，电脑上读的是本机 SQLite。
+     两边数字对不上时，用户需要知道**自己在看哪一份、截至什么时候** ——
+     否则只会得出「手机不准」的结论，而真正的原因可能是电脑上刚做完的那段还没传上去。
+     统计口径已经在 buildMobileDashboardInRange 里与桌面端统一到同一个内核，
+     这里补上的是剩余那一半：把时间差说清楚。 */
+  const freshnessLine = useMemo(() => {
+    if (!configured) return '未连接云同步 · 只统计这台手机上的记录';
+    if (lastSyncAt === null || lastSyncAt <= 0) return '云端账本尚未同步过';
+    return `云端账本截至 ${formatClock(lastSyncAt)}`;
+  }, [configured, lastSyncAt]);
+  const hasUnsyncedLocal = syncSummary.local > 0;
 
   const updateCustomStart = (value: string) => {
     setCustomStart(value);
@@ -319,6 +345,15 @@ export const DashboardView = memo(function DashboardView({
             <span>自定义</span>
           </button>
         </div>
+        {/* 数据截至时间常驻在范围条下方：切范围不会让它消失，
+            因为它描述的是整份账本的新鲜度而不是当前范围。 */}
+        <p
+          className={`dashboard-freshness${hasUnsyncedLocal ? ' has-local' : ''}`}
+          role="status"
+          aria-label={`数据来源：${freshnessLine}${localLine ? `；${localLine}` : ''}`}
+        >
+          {freshnessLine}
+        </p>
       </div>
       {range === 'custom' && (
         <div className="dashboard-custom-range" role="group" aria-label="自定义统计日期">
@@ -353,14 +388,26 @@ export const DashboardView = memo(function DashboardView({
       ) : allEmpty ? (
         <DashboardEmptyState
           title="还没有任何专注记录"
-          hint="点下面的「开始专注」，今天做了什么、每个任务花了多久都会记在这里。"
+          hint={
+            configured
+              ? '今天做了什么、每个任务花了多久都会记在这里。'
+              : '还没连接云端账本。连上以后，电脑上的记录会自动出现在这里。'
+          }
           onStartFocus={onStartFocus}
+          onRequestSync={configured ? onRequestSync : undefined}
+          syncBusy={syncBusy}
         />
       ) : !hasFocusData ? (
         <DashboardEmptyState
           title="这个时间范围里没有结束的专注"
-          hint="换一个范围，或者现在开始一次专注。"
+          hint={
+            latestRecordAt !== null
+              ? `最近一条记录是 ${formatMonthDay(dayKey(latestRecordAt))}（${Math.max(0, Math.floor((referenceNow - latestRecordAt) / 86_400_000))} 天前）。换一个范围查看。`
+              : '换一个范围，或者现在开始一次专注。'
+          }
           onStartFocus={onStartFocus}
+          onRequestSync={configured ? onRequestSync : undefined}
+          syncBusy={syncBusy}
         />
       ) : (
         <>
@@ -587,15 +634,30 @@ function DashboardEmptyState({
   title,
   hint,
   onStartFocus,
+  onRequestSync,
+  syncBusy = false,
 }: {
   title: string;
   hint: string;
   onStartFocus?: () => void;
+  onRequestSync?: () => void;
+  syncBusy?: boolean;
 }) {
   return (
     <div className="dashboard-empty dashboard-v2-empty" role="status">
       <p className="dashboard-empty-title">{title}</p>
       <p className="dashboard-empty-hint">{hint}</p>
+      {onRequestSync && (
+        <button
+          type="button"
+          className="m-button-secondary dashboard-sync-now"
+          onClick={onRequestSync}
+          disabled={syncBusy}
+        >
+          <RefreshCw aria-hidden="true" />
+          {syncBusy ? '正在同步…' : '立即同步'}
+        </button>
+      )}
       {onStartFocus && (
         <button type="button" className="m-button-primary" onClick={onStartFocus}>
           <Play aria-hidden="true" />

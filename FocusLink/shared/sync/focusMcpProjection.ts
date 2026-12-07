@@ -311,16 +311,25 @@ function effectiveLedgers(
   corrections: readonly FocusProjectionCorrection[],
 ): Array<{ ledger: FocusLedgerV2; correction: FocusProjectionCorrection | null }> {
   return ledgers.map((entry) => {
-    const correction = corrections
-      .filter((candidate) => correctionApplies(candidate, entry))
+    const correction = selectFocusLedgerCorrection(entry, corrections);
+    return { ledger: correction?.payload.after ?? entry.payload, correction };
+  });
+}
+
+export function selectFocusLedgerCorrection<T extends FocusProjectionCorrection>(
+  ledger: FocusProjectionLedger,
+  corrections: readonly T[],
+): T | null {
+  return (
+    corrections
+      .filter((candidate) => correctionApplies(candidate, ledger))
       .sort(
         (left, right) =>
           right.payload.createdAt - left.payload.createdAt ||
           right.revision - left.revision ||
           right.payload.correctionId.localeCompare(left.payload.correctionId),
-      )[0];
-    return { ledger: correction?.payload.after ?? entry.payload, correction: correction ?? null };
-  });
+      )[0] ?? null
+  );
 }
 
 function correctionApplies(
@@ -331,6 +340,7 @@ function correctionApplies(
   return (
     value.sessionId === ledger.payload.sessionId &&
     value.baseLedgerRevision === ledger.revision &&
+    value.after != null &&
     isUsableLedger(value.after) &&
     value.after.sessionId === ledger.payload.sessionId &&
     fingerprintDeviceSyncValue(value.before) === fingerprintDeviceSyncValue(ledger.payload)

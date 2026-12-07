@@ -1,5 +1,35 @@
 # FocusLink 实施日志
 
+## 2026-12-07 · `FL-REQ-20261207-SEGMENT-STATS` · 单独删除专注片段与跨端统计
+
+**结论**
+
+源码已实现桌面单段删除和移动端账本修正投影。隔离数据验证通过，真机同版交付阻塞。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 确认框显示整段起止与时长。浏览器用合成账本确认取消后仍有 2 个片段，确认后余 1 个片段、1 条暂停，6 场会话仍在，总量重算为 4 小时 8 分钟 | `FocusLink/src/features/history/SessionLedger.tsx:573` | 实测 |
+| ② | SQLite 专项用例验证删除跨午夜片段后保留同场另一段、暂停与会话，并拒绝删除活动会话的片段 | `FocusLink/tests/finishedSegmentDelete.test.ts:75` | 实测 |
+| ③ | 手机缓存应用已同步的修正。今日次数、最长一轮和近 7 天趋势读取共享自然日统计 | `FocusLink/tests/mobileV2Cache.test.ts:60`、`FocusLink/src/mobile/DashboardView.tsx:173` | 实测 |
+| ④ | 格式、类型、lint、运行时依赖审计通过。专项 9 文件 82 项通过，跨设备合同 6 文件 72 项通过 | `FocusLink/backend-design/TEST_AND_RELEASE.md:20` | 实测 |
+| ⑤ | Web、Cloud 构建与 Android 资源同步通过。标准桌面构建遇到路径解析错误，使用 Vite 原生加载器成功构建桌面 renderer、主进程及 preload | `FocusLink/package.json:38` | 实测 |
+| ⑥ | 当前 Windows 注册表与 EXE 均为 1.12.2，小米为 1.12.4 / versionCode 1399。华为 DBY-W09 无 ADB 端点，最后记录地址连接返回 10060 | `FocusLink/backend-design/TEST_AND_RELEASE.md:155` | 实测 |
+| ⑦ | 全量 196 文件有 194 文件通过，共 1713 项通过、5 项失败。失败在桌面实时连接 4 项和 Windows junction 清理 1 项 | `FocusLink/tests/desktopLiveFocusController.test.ts:656`、`FocusLink/tests/tempDataCleanup.test.ts:53` | 实测 |
+
+**问题**
+
+- P1 未闭合三端门禁 — 华为无 ADB，现有 Windows 与小米安装版本不同，本轮未生成或覆盖安装候选 — ⑥
+- P1 全量测试仍有失败 — 桌面实时夹具与 Windows junction 清理阻断发布 — ⑦
+- P2 桌面运行环境阻断脚本回归 — Electron 以异常码退出，统计冒烟缺少 DevTools 端口文件。单段界面通过隔离浏览器验收 — ①
+
+**处置与门禁**
+
+- `SessionLedger.tsx` 与 `electron/db/index.ts` 接通单段删除。SQLite 保留独立暂停、会话跨度和其他片段。番茄 To-do 已写入的整场记录保留。
+- `deviceSyncV2Service.ts` 与 `src/mobile/v2Cache.ts` 复用现有修正实体。未上传的本机记录按已有队列状态展示，生产协议与云端部署沿用现行版本。
+- Android 单元与 lint 门禁因 Gradle 缓存锁无权限而失败，隔离缓存重试缺离线依赖。自动审批拒绝清理本轮测试目录，生成的隔离测试文件留在忽略目录。三端本轮未安装候选，真实账本保持原样。版本号、候选记录和 `main` 推送待门禁闭合。
+
 ## 2026-12-02 · `FL-UI-20261202-MINI-SHELL-V1121`：小窗外阴影失效、秒轨与展开态排版（v1.12.1）
 
 **结论**

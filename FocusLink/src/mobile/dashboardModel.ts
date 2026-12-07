@@ -1,10 +1,10 @@
-import {
-  buildCalendarDayLedger,
-  mergeLedgerTasks,
-  type DayLedgerAnalytics,
-  type DayLedgerInterval,
-  type DayLedgerTask,
+import type {
+  DayLedgerAnalytics,
+  DayLedgerInterval,
+  DayLedgerTask,
 } from '@shared/dayLedgerAnalytics';
+import type { SessionAnalyticsResult } from '@shared/ipc/api';
+import { buildSessionAnalytics } from '@shared/sessionAnalytics';
 import type { DeviceSyncSessionBundle } from '@shared/sync/deviceProtocol';
 import type { SyncedTask } from '@shared/sync/taskSnapshotProtocol';
 import type { CachedBundle, PendingDeviceSyncBundle, PendingDeviceSyncState } from './cache';
@@ -68,6 +68,8 @@ export interface MobileDashboardTotals {
 
 export interface MobileDashboardAnalytics {
   range: { start: number; end: number };
+  daily: SessionAnalyticsResult['daily'];
+  sessionActive: SessionAnalyticsResult['sessionActive'];
   dayLedgers: DayLedgerAnalytics[];
   tasks: DayLedgerTask[];
   totals: MobileDashboardTotals;
@@ -222,11 +224,7 @@ export function mobileDashboardRecordSyncTone(record: MobileDashboardRecord): st
   return record.syncState;
 }
 
-/**
- * The mobile renderer deliberately consumes the shared effective-day ledger.
- * Exact gap intervals are produced only by buildDayLedger and are never
- * reconstructed from session wall time in this layer.
- */
+/** 预设范围的便捷入口；真正的取数在 buildMobileDashboardInRange。 */
 export function buildMobileDashboard(
   records: readonly MobileDashboardBundleRecord[],
   range: MobileStatsRange,
@@ -235,6 +233,22 @@ export function buildMobileDashboard(
   return buildMobileDashboardInRange(records, mobileStatsRange(range, now), now);
 }
 
+/**
+ * 统计页读数必须与桌面端**同一个内核**。
+ *
+ * 此前这里直接用 buildCalendarDayLedger 的 totals 做 KPI，而桌面端用的是
+ * buildSessionAnalytics 的 totals.activeMs —— 两套算法在三类真实数据上会给出不同答案：
+ *   · 片段 wall span > activeElapsedMs（片段内有未记账空隙）：区间口径按 span 算，记账口径按 active 算；
+ *   · 两个会话时间重叠（并发）：区间口径合并去重，记账口径各自累加；
+ *   · 暂停压在专注区间上：区间口径整段判为暂停，记账口径两边都记。
+ * 于是同一份账本在手机上和电脑上能差出十几分钟，用户看到的就是「两端统计不同步」。
+ *
+ * 现在统一走 buildSessionAnalytics：它本来就同时产出 totals（记账口径）与 dayLedgers
+ * （精确区间，供空档与时间轴），所以两端 KPI 必然一致，而空档明细一点没丢。
+ *
+ * bounds 是半开区间 [start, end)，end 为次日零点；buildSessionAnalytics 的 range.end 是
+ * 闭区间上界（内部按 rangeEnd + 1 裁剪），所以传 end - 1 才不会让 enumerateDays 多出一天。
+ */
 export function buildMobileDashboardInRange(
   records: readonly MobileDashboardBundleRecord[],
   bounds: { start: number; end: number },
@@ -247,36 +261,43 @@ export function buildMobileDashboardInRange(
     ),
     pauses: records.flatMap((record) => record.bundle.pauses),
   };
-  const dayLedgers = localDayStarts(bounds).map((day) =>
-    buildCalendarDayLedger({ day, now }, source),
-  );
-  const totals = dayLedgers.reduce<MobileDashboardTotals>(
-    (result, ledger) => ({
-      focusMs: result.focusMs + ledger.totals.focusMs,
-      pauseMs: result.pauseMs + ledger.totals.pauseMs,
-      gapMs: result.gapMs + ledger.totals.gapMs,
-      observationMs: result.observationMs + ledger.totals.observationMs,
-      estimatedFocusMs: result.estimatedFocusMs + ledger.totals.estimatedFocusMs,
-      estimatedPauseMs: result.estimatedPauseMs + ledger.totals.estimatedPauseMs,
-    }),
+  const inclusiveEnd = Math.max(bounds.start, bounds.end - 1);
+  const analytics = buildSessionAnalytics(
     {
-      focusMs: 0,
-      pauseMs: 0,
-      gapMs: 0,
-      observationMs: 0,
-      estimatedFocusMs: 0,
-      estimatedPauseMs: 0,
+      start: bounds.start,
+      end: inclusiveEnd,
+      timelineStart: bounds.start,
+      timelineEnd: inclusiveEnd,
     },
+    source,
+    now,
+  );
+  const dayLedgers = analytics.dayLedgers;
+  // 空档与观察窗口只有精确区间口径才有，记账内核不产出它们 —— 从日账本求和。
+  const gapMs = dayLedgers.reduce((total, ledger) => total + ledger.totals.gapMs, 0);
+  const observationMs = dayLedgers.reduce(
+    (total, ledger) => total + ledger.totals.observationMs,
+    0,
   );
 
   return {
     range: bounds,
+    daily: analytics.daily,
+    sessionActive: analytics.sessionActive,
     dayLedgers,
-    tasks: mergeLedgerTasks(dayLedgers),
-    totals,
-    activeDays: dayLedgers.filter(
-      (ledger) => ledger.totals.focusMs + ledger.totals.estimatedFocusMs > 0,
-    ).length,
+    // 任务排行同样换成记账口径，与桌面端 analytics.tasks 逐项相同。
+    tasks: analytics.tasks.map((task) => ({ ...task, estimated: false as const })),
+    totals: {
+      focusMs: analytics.totals.activeMs,
+      pauseMs: analytics.totals.pauseMs,
+      gapMs,
+      observationMs,
+      // 记账内核已把无片段的 legacy 会话按墙钟比例摊进 totals.activeMs，
+      // 不再需要单独叠加一份估算值；保留字段是为了不改动消费方形状。
+      estimatedFocusMs: 0,
+      estimatedPauseMs: 0,
+    },
+    activeDays: analytics.stability.activeDays,
     estimated: dayLedgers.some((ledger) => ledger.estimated),
   };
 }
@@ -374,22 +395,6 @@ export function resolveMobileTimelineTasks(
     });
   }
   return Array.from(details.values());
-}
-
-function localDayStarts(bounds: { start: number; end: number }): number[] {
-  if (!Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) {
-    return [];
-  }
-  const cursor = new Date(bounds.start);
-  cursor.setHours(0, 0, 0, 0);
-  const finalDay = new Date(Math.max(bounds.start, bounds.end - 1));
-  finalDay.setHours(0, 0, 0, 0);
-  const result: number[] = [];
-  while (cursor.getTime() <= finalDay.getTime()) {
-    result.push(cursor.getTime());
-    cursor.setDate(cursor.getDate() + 1);
-  }
-  return result;
 }
 
 function startOfLocalDay(timestamp: number): number {

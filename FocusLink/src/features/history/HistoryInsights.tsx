@@ -27,6 +27,9 @@ export interface HistoryInsightsProps {
   taskQuery?: string;
   activePeriod?: number;
   onPeriodClick?: (idx: number) => void;
+  /** 时段下钻：点了柱子/胶囊后把钟点窗口交给页面层，由它筛账本。null = 未筛选。 */
+  onHourDrill?: (window: { start: number; end: number } | null) => void;
+  hourFilter?: { start: number; end: number } | null;
   onTaskSelect?: (taskId: string | null, title: string) => void;
   onTaskHover?: (index: number | null) => void;
   hoveredTaskIndex?: number | null;
@@ -68,6 +71,8 @@ function HistoryInsightsImpl({
   taskQuery,
   activePeriod = -1,
   onPeriodClick,
+  onHourDrill,
+  hourFilter = null,
   onTaskSelect,
   onTaskHover,
   hoveredTaskIndex = null,
@@ -202,8 +207,11 @@ function HistoryInsightsImpl({
             multiDay={multiDayMode}
             daily={analytics?.daily ?? []}
             hourly={analytics?.hourly ?? []}
+            range={range}
             activePeriod={activePeriod}
             onPeriodClick={onPeriodClick}
+            onHourDrill={onHourDrill}
+            hourFilter={hourFilter}
           />
         </div>
 
@@ -412,14 +420,20 @@ function RhythmChartCard({
   multiDay,
   daily,
   hourly,
+  range,
   activePeriod = -1,
   onPeriodClick,
+  onHourDrill,
+  hourFilter = null,
 }: {
   multiDay: boolean;
   hourly: SessionAnalyticsHourly[];
   daily: SessionAnalyticsDaily[];
+  range: TimeRange;
   activePeriod?: number;
   onPeriodClick?: (idx: number) => void;
+  onHourDrill?: (window: { start: number; end: number } | null) => void;
+  hourFilter?: { start: number; end: number } | null;
 }) {
   const hourlyData = hourly.length
     ? hourly.map((hour) => ({ h: hour.hour, f: hour.activeMs / MINUTE, p: hour.pauseMs / MINUTE }))
@@ -437,6 +451,37 @@ function RhythmChartCard({
       ),
     [hourlyData],
   );
+
+  /* 钟点窗口 → 绝对时间。柱子与胶囊都通过它把「点了第几小时」翻译成
+     页面层能直接用来筛账本的 [start, end)。
+     窗口以范围起点那一天的 0 点为基准 —— 单日范围下它就是当天，多日范围下
+     是范围第一天；hourly 是按范围累加的钟点分布，所以以范围起点为基准才与柱子一致。 */
+  const hourWindow = useCallback(
+    (startHour: number, endHourInclusive: number) => {
+      const base = new Date(range.start);
+      base.setHours(0, 0, 0, 0);
+      const start = new Date(base);
+      start.setHours(startHour, 0, 0, 0);
+      const end = new Date(base);
+      end.setHours(endHourInclusive + 1, 0, 0, 0);
+      return { start: start.getTime(), end: end.getTime() };
+    },
+    [range.start],
+  );
+  const isWindowActive = (window: { start: number; end: number }) =>
+    hourFilter !== null && hourFilter.start === window.start && hourFilter.end === window.end;
+  /* 点柱子：下钻到那一个小时；再点同一根取消。 */
+  const toggleHour = (hour: number) => {
+    const window = hourWindow(hour, hour);
+    onHourDrill?.(isWindowActive(window) ? null : window);
+  };
+  /* 点时段胶囊：下钻到整个时段（与柱子互斥，点了胶囊就清掉单小时）。 */
+  const togglePeriod = (idx: number) => {
+    onPeriodClick?.(idx);
+    const period = PERIOD_CONFIG[idx];
+    const window = hourWindow(period.start, period.end);
+    onHourDrill?.(isWindowActive(window) ? null : window);
+  };
 
   const dailyBars = daily.map((day) => ({
     label: day.date.slice(5).replace('-', '/'),
@@ -539,16 +584,24 @@ function RhythmChartCard({
                   const p = PERIOD_CONFIG[activePeriod];
                   opacity = item.h >= p.start && item.h <= p.end ? '1' : '0.22';
                 }
+                const drilled = isWindowActive(hourWindow(item.h, item.h));
 
                 const tipText = `${hourStr} · 专注 ${duration(item.f * MINUTE)}${item.p ? ` · 暂停 ${duration(item.p * MINUTE)}` : ''}`;
 
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={item.h}
-                    className="bar-col"
+                    className={`bar-col${drilled ? ' is-drilled' : ''}`}
                     data-hour={item.h}
-                    tabIndex={isActive ? 0 : undefined}
-                    aria-label={isActive ? tipText : undefined}
+                    /* 有数据的柱子可以点：下钻到这一小时，账本随之筛到该时段。
+                       空柱子仍占位（保持 24 根等宽），但不可点。 */
+                    disabled={!isActive}
+                    aria-pressed={drilled}
+                    aria-label={
+                      isActive ? `${tipText}。点击只看这一小时的会话` : `${hourStr} 没有记录`
+                    }
+                    onClick={() => toggleHour(item.h)}
                     style={{ opacity, transition: 'opacity 0.2s ease' }}
                   >
                     {isActive ? (
@@ -565,7 +618,7 @@ function RhythmChartCard({
                     )}
                     <div className="bar-time-lbl">{showLbl}</div>
                     <div className="bar-hover-tip">{tipText}</div>
-                  </div>
+                  </button>
                 );
               })
             : dailyBars.map((item, idx) => {
@@ -605,13 +658,15 @@ function RhythmChartCard({
             const focusMs = periodFocusMs[idx] ?? 0;
             const sharePct =
               totalPeriodFocusMs > 0 ? Math.round((focusMs / totalPeriodFocusMs) * 100) : 0;
+            const drilled = isWindowActive(hourWindow(p.start, p.end));
             return (
               <button
                 type="button"
                 key={idx}
-                className={`period-cap-card ${isActive ? 'active' : ''}`}
+                className={`period-cap-card ${isActive ? 'active' : ''}${drilled ? ' is-drilled' : ''}`}
                 aria-pressed={isActive}
-                onClick={() => onPeriodClick?.(idx)}
+                title={`点击只看 ${p.range} 的会话`}
+                onClick={() => togglePeriod(idx)}
               >
                 <div className="period-cap-head">
                   <span>{p.name}</span>

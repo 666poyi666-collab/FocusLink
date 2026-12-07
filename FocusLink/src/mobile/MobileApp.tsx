@@ -2162,6 +2162,13 @@ export function MobileApp() {
           // the exponential schedule (15 s doubling to 15 min, server Retry-After
           // as a floor); contract/credential failures are parked and wait for a
           // user action instead of being retried on the network cadence.
+          // 同步失败的原因必须能被现场看到：手机上只有一个药丸，用户反馈「看板没数据」
+          // 时如果没有这一行，就只能靠远程调试去猜是网络、凭据还是契约问题。
+          console.warn(
+            '[focuslink] ledger sync failed',
+            classifySyncV2Error(error),
+            error instanceof Error ? error.message : String(error),
+          );
           const retryState = await readMobileV2RetryState(deviceId).catch(() => null);
           if (!isCurrent()) return;
           const attemptCount = Math.max(retryState?.attemptCount ?? 0, ledgerRetryAttempts.current);
@@ -3391,6 +3398,9 @@ export function MobileApp() {
                   cursor={cache.cursor}
                   tasks={taskSnapshot?.snapshot?.tasks ?? null}
                   onStartFocus={openFocusView}
+                  onRequestSync={configured ? handleRetry : undefined}
+                  syncBusy={pullState === 'pulling'}
+                  pendingUploadCount={pendingUploadCount}
                 />
               )}
             </div>

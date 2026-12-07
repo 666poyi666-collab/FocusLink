@@ -56,7 +56,11 @@ import {
   ensureTomatodoBridge,
   getTomatodoBridgeStatus,
 } from './integrations/tomatodo/bridgeLifecycle.js';
-import { getDeviceSyncStatus, runDeviceSync } from './sync/deviceSyncService.js';
+import {
+  getDeviceSyncStatus,
+  runAutomaticDeviceSync,
+  runDeviceSync,
+} from './sync/deviceSyncService.js';
 import {
   approveDeviceSyncPairingCode,
   createDeviceSyncPairingCode,
@@ -76,7 +80,7 @@ import {
   listPauses,
   listPausesInSessionRange,
   getSegment,
-  deleteSegment,
+  deleteFinishedSegment,
   deleteSyncQueueForSegments,
 } from './db/index.js';
 import { exportSessionById } from './export.js';
@@ -621,32 +625,31 @@ export function registerIpc(
     });
   });
 
-  /** 删除单个 segment：先删云端专注记录，再删本地 */
+  /** 删除已结束会话的一段专注。番茄 To-do 的记录属于整场会话。 */
   ipcMain.handle('segments:delete', async (_e, id: string) => {
-    const segment = getSegment(id);
-    if (!segment) return { cloudDeleted: false, tomatodoDeleted: 0 };
-    const snapshot = timer.getSnapshot();
-    if (
-      snapshot.currentSegmentId === id &&
-      (snapshot.state === 'running' || snapshot.state === 'paused')
-    ) {
-      throw new Error('当前片段仍在计时，不能删除。');
-    }
+    if (typeof id !== 'string' || !id.trim()) throw new Error('片段 ID 无效。');
 
     return withPendingSyncExclusive(async () => {
-      deleteSyncQueueForSegments([id]);
+      const segment = getSegment(id);
+      if (!segment) return { cloudDeleted: false, tomatodoDeleted: 0 };
+      const session = getSessionDb(segment.sessionId);
+      if (
+        !session ||
+        session.status === 'active' ||
+        session.endedAt === null ||
+        segment.endedAt === null
+      ) {
+        throw new Error('专注结束后才能删除片段。');
+      }
       try {
-        const external = await deleteExternalRecordsForSegment(segment);
-        deleteSegment(id);
-        logger.info('ipc', 'segment deleted', {
-          segmentId: id,
-          cloudDeleted: external.didaDeleted,
-          tomatodoDeleted: external.tomatodoDeleted,
-        });
-        return {
-          cloudDeleted: external.didaDeleted,
-          tomatodoDeleted: external.tomatodoDeleted,
-        };
+        const cloudDeleted = await deleteDidaFocusForSegment(segment);
+        if (deleteFinishedSegment(id) && getSettings().deviceSync.autoSync) {
+          void runAutomaticDeviceSync().catch(() => {
+            // The automatic sync service retains its diagnostic and will retry from SQLite.
+          });
+        }
+        logger.info('ipc', 'segment deleted', { segmentId: id, cloudDeleted });
+        return { cloudDeleted, tomatodoDeleted: 0 };
       } catch (error) {
         logger.warn('ipc', 'segment external deletion failed; local record preserved', {
           segmentId: id,

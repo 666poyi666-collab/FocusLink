@@ -82,6 +82,15 @@ function applyStatsAppearance(root: HTMLElement, attributes: Record<string, stri
 /* HistoryInsights 的 onSelectRange 目前没有任何消费方：用模块级常量避免每次 render 换身份。 */
 const NO_SELECT_RANGE = () => undefined;
 
+/** 时段筛选 chip 的读数：跨小时窗口写成「09:00–12:00」，单小时写成「09:00–10:00」。 */
+function formatHourWindow(window: { start: number; end: number }): string {
+  const clock = (value: number) => {
+    const date = new Date(value);
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${clock(window.start)}–${clock(window.end)}`;
+}
+
 /**
  * 历史与统计的重取条件：计时状态变化，或任何一方改了账本记录。
  * AI 补录/修正不会改变计时状态，只听 timer:state-changed 会一直显示旧值。
@@ -193,6 +202,15 @@ export function HistoryPanel() {
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [heatmapDaily, setHeatmapDaily] = useState<SessionAnalyticsDaily[]>([]);
   const [analytics, setAnalytics] = useState<SessionAnalyticsResult | null>(null);
+  /* 范围/分类切换时**不能**把 analytics 置空（v1.12.2 交互迭代）。
+     旧实现每次切换都先 `setAnalytics(null)`，整页画卷会塌成一行「正在读取统计…」，
+     切一次范围白屏一次 —— 用户看到的是页面在闪，而不是数据在换。
+     现在保留上一份读数继续显示，只用 analyticsPending 打一个「更新中」的轻标记，
+     新数据回来时直接替换；只有首次进入（本来就没有数据）才显示骨架。 */
+  const [analyticsPending, setAnalyticsPending] = useState(false);
+  /* 时段下钻：点「按小时分布」的柱子或下方时段胶囊，账本只留落在该时段内的会话。
+     原实现点了只把柱子调暗，账本与读数都不动 —— 用户以为筛选生效了，其实没有。 */
+  const [hourFilter, setHourFilter] = useState<{ start: number; end: number } | null>(null);
   /* 选中某个清单分类时，整张画卷只画该分类：筛选**下推到主进程**（scopeAnalyticsSource），
      于是 daily/hourly/tasks/timeline/账本/热力都由同一份「只含该分类」的数据算出。
      此前是渲染层各卡片各自过滤，同一份时长在不同卡片上能得出不同结论。 */
@@ -208,8 +226,8 @@ export function HistoryPanel() {
   useEffect(() => {
     let cancelled = false;
     let requestId = 0;
-    setAnalytics(null);
     setAnalyticsError(null);
+    setAnalyticsPending(true);
     const loadAnalytics = async () => {
       const id = ++requestId;
       try {
@@ -220,11 +238,18 @@ export function HistoryPanel() {
             timelineStart: range.start,
             timelineEnd: range.end,
           });
-          if (!cancelled && id === requestId) setAnalytics(res);
+          if (!cancelled && id === requestId) {
+            setAnalytics(res);
+            setAnalyticsPending(false);
+          }
+        } else if (!cancelled && id === requestId) {
+          setAnalyticsPending(false);
         }
       } catch (err) {
-        if (!cancelled && id === requestId)
+        if (!cancelled && id === requestId) {
           setAnalyticsError(err instanceof Error ? err.message : '读取统计失败');
+          setAnalyticsPending(false);
+        }
       }
     };
 
@@ -249,7 +274,8 @@ export function HistoryPanel() {
     return () => off?.();
   }, []);
 
-  /* 分类画卷：只在真的选了分类时才发第二个请求（全部分类时复用上面那份，避免多一次 IPC）。 */
+  /* 分类画卷：只在真的选了分类时才发第二个请求（全部分类时复用上面那份，避免多一次 IPC）。
+     与主画卷一样不置空旧值 —— 切分类时页面保持有内容可看。 */
   useEffect(() => {
     if (!activeTaskKey) {
       setScopedAnalytics(null);
@@ -258,11 +284,14 @@ export function HistoryPanel() {
     }
     let cancelled = false;
     let requestId = 0;
-    setScopedAnalytics(null);
+    setAnalyticsPending(true);
     const loadScoped = async () => {
       const id = ++requestId;
       try {
-        if (!window.focuslink?.sessions?.analytics) return;
+        if (!window.focuslink?.sessions?.analytics) {
+          if (!cancelled && id === requestId) setAnalyticsPending(false);
+          return;
+        }
         const res = await window.focuslink.sessions.analytics({
           start: range.start,
           end: range.end,
@@ -270,10 +299,15 @@ export function HistoryPanel() {
           timelineEnd: range.end,
           taskKey: activeTaskKey,
         });
-        if (!cancelled && id === requestId) setScopedAnalytics(res);
+        if (!cancelled && id === requestId) {
+          setScopedAnalytics(res);
+          setAnalyticsPending(false);
+        }
       } catch (err) {
-        if (!cancelled && id === requestId)
+        if (!cancelled && id === requestId) {
           setAnalyticsError(err instanceof Error ? err.message : '读取统计失败');
+          setAnalyticsPending(false);
+        }
       }
     };
 
@@ -437,9 +471,20 @@ export function HistoryPanel() {
           session.defaultTaskTitle,
           ...(timeline ?? []).map((item) => item.title),
         ].some((title) => title?.toLowerCase().includes(query));
-      return matchesCategory && matchesQuery;
+      /* 时段下钻：会话的专注片段必须真的落在所选小时窗口内。
+         用 timeline（已按范围裁剪的片段）判断，而不是会话起止 ——
+         一段跨小时的会话只有一部分在窗口里，它仍然应该出现。 */
+      const matchesHour =
+        hourFilter === null ||
+        (timeline ?? []).some(
+          (item) =>
+            item.endedAt !== null &&
+            item.startedAt < hourFilter.end &&
+            item.endedAt > hourFilter.start,
+        );
+      return matchesCategory && matchesQuery && matchesHour;
     });
-  }, [viewAnalytics, projectFilter, taskQuery]);
+  }, [viewAnalytics, projectFilter, taskQuery, hourFilter]);
 
   /* HistoryInsights 的 summary 以前是 render 里直接调用的：父级任何 state 变化（悬停、菜单、
      选中行）都会重建这个对象，让整棵 5 卡子树白重渲染一遍。 */
@@ -593,6 +638,25 @@ export function HistoryPanel() {
     playWebAudioChime('click');
     setActivePeriod((current) => (current === idx ? -1 : idx));
   }, []);
+
+  /* 时段下钻（v1.12.2）：把「按小时分布」上的选择真正落到账本。
+     activePeriod 只负责柱子高亮（纯视觉），hourFilter 才决定账本列出哪些会话。
+     两者共用同一个 PERIOD 窗口，点一次同时生效，再点一次取消。 */
+  const handleHourDrill = useCallback((window: { start: number; end: number } | null) => {
+    playWebAudioChime('click');
+    setHourFilter((current) =>
+      current && window && current.start === window.start && current.end === window.end
+        ? null
+        : window,
+    );
+    setCurSelectedSession(null);
+  }, []);
+
+  /* 切范围/切分类时必须清掉时段下钻：旧窗口是上一个范围的钟点，
+     留在新范围里会筛掉全部会话，而页面上看不出为什么。 */
+  useEffect(() => {
+    setHourFilter(null);
+  }, [curRange, dayCursor, projectFilter]);
 
   // 任务选择联动
   const handleTaskSelect = useCallback(
@@ -764,6 +828,24 @@ export function HistoryPanel() {
                     <span aria-hidden="true">✕</span>
                   </button>
                 ) : null}
+                {hourFilter ? (
+                  <button
+                    type="button"
+                    className="scope-chip"
+                    id="activeHourChip"
+                    title="当前账本只列出该时段内的专注，点这里取消时段筛选"
+                    onClick={() => setHourFilter(null)}
+                  >
+                    时段：{formatHourWindow(hourFilter)}
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                ) : null}
+                {/* 范围/分类切换时保留旧读数继续显示，只用这一枚轻标记说明正在换数据。 */}
+                {analyticsPending && viewAnalytics ? (
+                  <span className="stats-pending-dot" role="status" aria-label="正在更新统计">
+                    更新中
+                  </span>
+                ) : null}
               </div>
               <span className="list-stats-text" id="activeViewStats">
                 {activeViewStats}
@@ -861,6 +943,8 @@ export function HistoryPanel() {
               taskQuery={taskQuery}
               activePeriod={activePeriod}
               onPeriodClick={handlePeriodClick}
+              onHourDrill={handleHourDrill}
+              hourFilter={hourFilter}
               onTaskSelect={handleTaskSelect}
               /* 「每日记录」(168 天) 也是多日范围：此前只认 7d/30d，于是这个预设把 168 天
                  按钟点累加成 24 根柱，多日视图的时间线也停在最后一天。 */

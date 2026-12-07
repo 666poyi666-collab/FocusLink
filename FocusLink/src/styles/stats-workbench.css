@@ -747,6 +747,49 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   opacity: 0.75;
 }
 
+/* 范围/分类切换时旧读数继续显示，只用这一枚轻标记说明正在换数据。
+   不做整页遮罩、不做骨架 —— 切换范围不该让用户失去当前看到的数字。 */
+.stats-pending-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--app-surface-2) / 0.8);
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.stats-pending-dot::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: stats-pending-pulse 1s ease-in-out infinite;
+}
+
+@keyframes stats-pending-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-pending-dot::before {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .stats-page .stats-scroll-area {
   flex: 1;
   min-height: 0;
@@ -1253,6 +1296,30 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   align-items: center;
   position: relative;
   cursor: pointer;
+  /* 柱子现在是真正的按钮：清掉 button 的默认外观，让它继续读起来是一根柱子。 */
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.bar-col:disabled {
+  cursor: default;
+}
+
+/* 时段下钻选中态（v1.12.2）：柱体整根提亮并带一圈强调色描边，
+   让「当前账本只筛了这一小时」在图上就能看出来，而不是只靠工具栏的 chip。 */
+.bar-col.is-drilled::before {
+  opacity: 1;
+  background: rgb(var(--app-accent) / 0.14);
+  box-shadow: inset 0 0 0 1px rgb(var(--app-accent) / 0.55);
+}
+
+.bar-col.is-drilled .bar-seg-focus {
+  filter: saturate(1.15);
 }
 
 .bar-col::before {
@@ -1397,6 +1464,14 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
 .period-cap-card.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* 时段下钻选中态：与 active（纯视觉高亮）区分开——
+   这个状态下账本真的被筛到了该时段，卡片要给出更实的确认感。 */
+.period-cap-card.is-drilled {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgb(var(--app-accent) / 0.45);
 }
 
 .period-cap-head {
@@ -2151,8 +2226,10 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   margin: 0 0 2px 12px;
 }
 
-.stats-page .seg-mini-row .sc-link-btn {
-  align-self: flex-start;
+.stats-page .seg-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin: 2px 0 0 12px;
 }
 

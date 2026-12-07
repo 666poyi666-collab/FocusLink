@@ -30,6 +30,21 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar::after {
   pointer-events: none;
 }
 
+/* 数据截至时间（v1.12.2）：常驻在范围条下方的一行小字。
+   手机看的是「云端已确认 + 本机待上传」，电脑看的是本机库；
+   不写清楚时间差，用户只会认为手机不准。本机有未上传记录时用强调色提示。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-freshness {
+  margin: 0;
+  padding: 6px 16px 8px;
+  color: var(--m-text-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-freshness.has-local {
+  color: var(--m-accent);
+}
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar .dashboard-tabs {
   display: flex;
   flex-wrap: nowrap;
@@ -767,4 +782,20 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-skeleton i:nth-chil
   html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-duration {
     font-size: 8px;
   }
+}
+
+/* v1.12.2：空态里的「立即同步」与「开始专注」并排成两条等高按钮，
+   同步按钮是次要动作（描边），不影响主按钮的视觉权重。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .dashboard-sync-now {
+  margin-top: 18px;
+  width: 100%;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-v2-empty
+  .dashboard-sync-now
+  + .m-button-primary {
+  margin-top: 10px;
+  width: 100%;
 }

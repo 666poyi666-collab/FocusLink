@@ -365,6 +365,12 @@ function applyRemoteChange(
 ): 'stored' | 'imported' | 'conflict' {
   const existing = readV2EntityState(connection.scope, change.entityType, change.entityId);
   const local = collectLocalEntity(connection.deviceId, change.entityType, change.entityId);
+  if (local?.entityType === 'focus_ledger_v2' && existing?.baseSnapshot) {
+    local.payload = {
+      ...(local.payload as FocusLedgerV2),
+      originDeviceId: (existing.baseSnapshot as FocusLedgerV2).originDeviceId,
+    };
+  }
   const pending = hasPendingV2Mutation(connection.scope, change.entityType, change.entityId);
   if (existing && change.revision < existing.confirmedRevision) {
     writeRemoteV2Conflict(
@@ -545,6 +551,12 @@ function enqueueChangedEntities(
   for (const entity of collectEntities(connection.deviceId)) {
     if (hasOpenV2Conflict(connection.scope, entity.entityType, entity.entityId)) continue;
     const state = readV2EntityState(connection.scope, entity.entityType, entity.entityId);
+    if (entity.entityType === 'focus_ledger_v2' && state?.baseSnapshot && !state.deleted) {
+      entity.payload = {
+        ...(entity.payload as FocusLedgerV2),
+        originDeviceId: (state.baseSnapshot as FocusLedgerV2).originDeviceId,
+      };
+    }
     const fingerprint = fingerprintDeviceSyncValue({ deleted: false, payload: entity.payload });
     if (state?.confirmedFingerprint === fingerprint) continue;
 
@@ -554,24 +566,31 @@ function enqueueChangedEntities(
         before: state.confirmedFingerprint,
         after: fingerprint,
       })}`;
-      const payload: FocusLedgerCorrectionV2 = {
-        correctionId,
-        sessionId: entity.entityId,
-        baseLedgerRevision: state.confirmedRevision,
-        before: state.baseSnapshot as FocusLedgerV2,
-        after: entity.payload as FocusLedgerV2,
-        reason: 'local_ledger_changed_after_sync',
-        // A correction is an immutable logical record. Reusing its stable end
-        // timestamp keeps retries byte-identical across automatic sync rounds.
-        createdAt: (entity.payload as FocusLedgerV2).endedAt,
-        createdByDeviceId: connection.deviceId,
-      };
       const confirmedCorrection = readV2EntityState(
         connection.scope,
         'focus_ledger_correction_v2',
         correctionId,
       );
       if (confirmedCorrection && !confirmedCorrection.deleted) continue;
+      if (hasPendingV2Mutation(connection.scope, 'focus_ledger_correction_v2', correctionId))
+        continue;
+
+      const before = state.baseSnapshot as FocusLedgerV2;
+      const after = entity.payload as FocusLedgerV2;
+      const segmentRemoved = after.segments.length < before.segments.length;
+      const updatedAt = getSession(entity.entityId)?.updatedAt ?? after.endedAt;
+      const payload: FocusLedgerCorrectionV2 = {
+        correctionId,
+        sessionId: entity.entityId,
+        baseLedgerRevision: state.confirmedRevision,
+        before,
+        after,
+        reason: segmentRemoved ? 'focus_segment_deleted' : 'local_ledger_changed_after_sync',
+        // Successive removals from one session share its end time. Use the committed edit time
+        // so the existing correction projection selects the most recent change.
+        createdAt: segmentRemoved ? Math.max(updatedAt, after.endedAt + 1) : after.endedAt,
+        createdByDeviceId: connection.deviceId,
+      };
       enqueueV2Mutation(connection.scope, {
         opId: `v2-${fingerprintDeviceSyncValue({ connection: connection.scope, payload })}`,
         entityType: 'focus_ledger_correction_v2',

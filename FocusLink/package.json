@@ -1,6 +1,6 @@
 {
   "name": "focuslink",
-  "version": "1.12.1",
+  "version": "1.12.5",
   "description": "FocusLink - 本地优先的任务、专注与多端时间账本工作台",
   "author": "FocusLink",
   "main": "dist-electron/main.js",
@@ -83,7 +83,7 @@
   "dependencies": {
     "better-sqlite3": "^13.0.3",
     "undici": "^7.30.2",
-    "ws": "^8.21.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@capacitor/android": "7.6.8",

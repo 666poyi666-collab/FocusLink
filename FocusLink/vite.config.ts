@@ -3,10 +3,12 @@ import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron/simple';
 import path from 'node:path';
 
+const buildMetadata = process.env.FOCUSLINK_BUILD_METADATA_FILE;
 const sharedResolve = {
   alias: {
     '@': path.resolve(__dirname, 'src'),
     '@shared': path.resolve(__dirname, 'shared'),
+    ...(buildMetadata ? { './version.generated': path.resolve(buildMetadata) } : {}),
   },
 };
 

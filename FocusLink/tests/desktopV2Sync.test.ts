@@ -667,6 +667,22 @@ describe('desktop canonical Sync v2 boundary', () => {
       harness.enqueued.filter((mutation) => mutation.entityType === 'focus_ledger_correction_v2'),
     ).toEqual(firstCorrections);
     expect(harness.repairCalls).toBe(2);
+
+    harness.sessions = [{ ...session, activeElapsedMs: 0, updatedAt: 32_000 }];
+    harness.segments.set(session.id, []);
+    harness.pauses.set(session.id, [{ ...pause, segmentId: null, updatedAt: 32_000 }]);
+    await runDesktopSyncV2();
+    const laterCorrection = harness.enqueued
+      .filter((mutation) => mutation.entityType === 'focus_ledger_correction_v2')
+      .at(-1);
+    expect(laterCorrection).toMatchObject({
+      payload: {
+        reason: 'focus_segment_deleted',
+        baseLedgerRevision: 7,
+        createdAt: 32_000,
+        after: { activeElapsedMs: 0, segments: [], pauses: [{ id: pause.id, segmentId: null }] },
+      },
+    });
   });
 });
 

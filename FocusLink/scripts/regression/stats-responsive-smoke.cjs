@@ -33,11 +33,28 @@ window.nativeDialogCalls=[];
 window.confirm=(message)=>{window.nativeDialogCalls.push(['confirm',String(message)]);return false;};
 window.alert=(message)=>{window.nativeDialogCalls.push(['alert',String(message)]);};
 window.prompt=(message)=>{window.nativeDialogCalls.push(['prompt',String(message)]);return null;};
+const recordListeners = new Set();
 window.focuslink={
  tomatodo:{status:async()=>({enabled:false})},
+ segments:{delete:async(id)=>{
+  window.smokeCalls.push(['segmentDelete',id]);
+  const index=segments.findIndex(segment=>segment.id===id);
+  const [removed]=segments.splice(index,1);
+  const session=sessions.find(item=>item.id===removed.sessionId);
+  session.activeElapsedMs-=removed.activeElapsedMs;
+  session.segmentCount-=1;
+  for(const pause of pauses)if(pause.segmentId===id)pause.segmentId=null;
+  for(const listener of recordListeners)listener();
+  return {cloudDeleted:false,tomatodoDeleted:0};
+ }},
  sessions:{list:async()=>sessions,analytics:async(range)=>buildSessionAnalytics(range,{sessions,segments,pauses},day+23*3600000),get:async(id)=>({session:sessions.find(s=>s.id===id),segments:segments.filter(s=>s.sessionId===id),pauses:pauses.filter(s=>s.sessionId===id)}),export:async()=> '# 会话记录',delete:async(id)=>{window.smokeCalls.push(['sessionDelete',id]);const i=sessions.findIndex(s=>s.id===id);if(i>=0)sessions.splice(i,1);for(let n=segments.length-1;n>=0;n-=1)if(segments[n].sessionId===id)segments.splice(n,1);for(let n=pauses.length-1;n>=0;n-=1)if(pauses[n].sessionId===id)pauses.splice(n,1);return {state:'idle'};}},
  timer:{linkSessionTask:async(id,taskId,source,title)=>{window.smokeCalls.push(['session',id,taskId]);Object.assign(sessions.find(s=>s.id===id),{defaultTaskId:taskId,defaultTaskSource:source,defaultTaskTitle:title});},linkSegmentsBatch:async(id,taskId,source,title,onlyUnlinked)=>{window.smokeCalls.push(['batch',id,taskId,onlyUnlinked]);segments.filter(s=>s.sessionId===id&&(!onlyUnlinked||!s.taskId)).forEach(s=>Object.assign(s,{taskId,taskSource:source,title}));},linkTask:async(id,taskId,source,title)=>{window.smokeCalls.push(['segment',id,taskId]);Object.assign(segments.find(s=>s.id===id),{taskId,taskSource:source,title});}},
  tasks:{refresh:async()=>{if(window.slowRefresh)await new Promise(resolve=>setTimeout(resolve,window.slowRefresh));return {ok:true,data:{provider:'focuslink-local',tasks:JSON.parse(JSON.stringify(tasks)),projects:[...projects]}};},reorder:async(ids)=>{window.smokeCalls.push(['reorder',ids]);tasks.flatMap(task=>[task,...(task.children||[])]).filter(task=>ids.includes(task.id)).forEach(task=>task.sortOrder=ids.indexOf(task.id)+1);},createProject:async(name,color,icon)=>{window.smokeCalls.push(['createProject',name]);if(window.failProjectCreate)throw new Error('fixture create failure');const project={id:'project-'+projects.length,name,color,icon};projects.push(project);return project;},remove:async(id)=>{window.smokeCalls.push(['remove',id]);const index=tasks.findIndex(task=>task.id===id);if(index>=0)tasks.splice(index,1);},deleteProject:async(id)=>{window.smokeCalls.push(['deleteProject',id]);const index=projects.findIndex(project=>project.id===id);if(index>=0)projects.splice(index,1);},create:async(title,projectId,options)=>{window.smokeCalls.push(['create',title,projectId,options]);const task={id:'created-'+tasks.length,source:'local',externalId:'',title,projectId:projectId||'p1',children:[],tags:[],content:null,priority:0,isCompleted:false,status:'0',dueDate:options?.dueDate??null,startDate:options?.startDate??null,sortOrder:tasks.length+1};tasks.push(task);return task;}},settings:{get:async()=>DEFAULT_SETTINGS,set:async(patch)=>({...DEFAULT_SETTINGS,...patch})},on:()=>()=>{},
+};
+window.focuslink.on=(event,listener)=>{
+ if(event!=='records:changed')return ()=>{};
+ recordListeners.add(listener);
+ return ()=>recordListeners.delete(listener);
 };
 useStore.setState({settings:DEFAULT_SETTINGS,ticktickTasks:tasks,ticktickProjects:[{id:'p1',name:'学习',color:'#2563eb'}]});
 window.resetTaskWorkspace=()=>useStore.setState({taskWorkspaceLoaded:false,ticktickTasks:[],ticktickProjects:[]});
@@ -336,6 +353,36 @@ async function main() {
       '6 条记录',
       'ledger header counts the real records',
     );
+    const segmentDeleteButton = 'document.querySelector(\'button[aria-label^="删除片段 "]\')';
+    const countSegments = 'document.querySelectorAll(\'button[aria-label^="删除片段 "]\').length';
+    await cdp.evaluate(`${segmentDeleteButton}.click()`);
+    await delay(250);
+    assert.equal(
+      await cdp.evaluate(`document.querySelector('.confirm-shell .btn-danger').textContent.trim()`),
+      '删除片段',
+    );
+    await cdp.evaluate(`document.querySelector('.confirm-shell .btn-outline').click()`);
+    await delay(350);
+    assert.equal(await cdp.evaluate(countSegments), 2);
+    await cdp.evaluate(`${segmentDeleteButton}.click()`);
+    await delay(250);
+    await cdp.evaluate(`document.querySelector('.confirm-shell .btn-danger').click()`);
+    await delay(700);
+    assert.equal(await cdp.evaluate(countSegments), 1);
+    assert.equal(
+      await cdp.evaluate(`window.smokeCalls.filter(call=>call[0]==='segmentDelete').length`),
+      1,
+    );
+    assert.equal(
+      await cdp.evaluate(`window.smokeCalls.filter(call=>call[0]==='sessionDelete').length`),
+      0,
+    );
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".session-card").length'), 6);
+    assert.equal(
+      await cdp.evaluate('document.querySelectorAll("#ddSegmentList .seg-dot.pause").length'),
+      1,
+    );
+    console.log('PASS segment delete refreshes the ledger while keeping the session and pause');
     await cdp.evaluate(`document.querySelector('button[title="删除记录"]').click()`);
     await delay(250);
     assert.equal(

@@ -13,7 +13,16 @@ import {
   validateDeviceSyncBundle,
   type DeviceSyncSessionBundle,
 } from '@shared/sync/deviceProtocol';
-import type { FocusLedgerV2, FocusMetadataV2, SyncV2Change } from '@shared/sync/v2Protocol';
+import type {
+  FocusLedgerCorrectionV2,
+  FocusLedgerV2,
+  FocusMetadataV2,
+  SyncV2Change,
+} from '@shared/sync/v2Protocol';
+import {
+  selectFocusLedgerCorrection,
+  type FocusProjectionCorrection,
+} from '@shared/sync/focusMcpProjection';
 import { openMobileDatabase, type CachedBundle } from './cache';
 import {
   findMobileV2ConflictForResolutionOpId,
@@ -240,6 +249,9 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
           states.set(key, state);
           entityStore.put(state);
           affected.add(change.entityId);
+          if (change.entityType === 'focus_ledger_correction_v2' && existing?.baseSnapshot) {
+            affected.add((existing.baseSnapshot as FocusLedgerCorrectionV2).sessionId);
+          }
           historyStore.put({
             opId: `remote-${change.changeSeq}`,
             entityType: change.entityType,
@@ -249,6 +261,29 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
             errorCode: null,
             completedAt: Date.now(),
           });
+        }
+
+        const correctionsBySession = new Map<
+          string,
+          Array<FocusProjectionCorrection & { changeSeq: number }>
+        >();
+        for (const state of states.values()) {
+          if (
+            state.entityType !== 'focus_ledger_correction_v2' ||
+            state.deleted ||
+            !state.baseSnapshot
+          )
+            continue;
+          const payload = state.baseSnapshot as FocusLedgerCorrectionV2;
+          const corrections = correctionsBySession.get(payload.sessionId) ?? [];
+          corrections.push({
+            payload,
+            revision: state.confirmedRevision,
+            changeSeq: state.changeSeq ?? 0,
+          });
+          correctionsBySession.set(payload.sessionId, corrections);
+          // Older clients already persisted correction entities while leaving their bundle unchanged.
+          affected.add(payload.sessionId);
         }
 
         let imported = 0;
@@ -261,15 +296,31 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
             continue;
           }
           if (!ledger?.baseSnapshot || !metadata?.baseSnapshot || metadata.deleted) continue;
+          const base = ledger.baseSnapshot as FocusLedgerV2;
+          const correction = selectFocusLedgerCorrection(
+            { payload: base, revision: ledger.confirmedRevision },
+            correctionsBySession.get(entityId) ?? [],
+          );
           const bundle = joinV2Bundle(
-            ledger.baseSnapshot as FocusLedgerV2,
+            correction?.payload.after ?? base,
             metadata.baseSnapshot as FocusMetadataV2,
           );
           const validation = validateDeviceSyncBundle(bundle);
           if (!validation.ok)
             throw new Error(`远端 v2 会话无法物化：${validation.error ?? 'invalid'}`);
           const revision = Math.max(ledger.confirmedRevision, metadata.confirmedRevision);
-          const changeSeq = Math.max(ledger.changeSeq ?? 0, metadata.changeSeq ?? 0);
+          const changeSeq = Math.max(
+            ledger.changeSeq ?? 0,
+            metadata.changeSeq ?? 0,
+            correction?.changeSeq ?? 0,
+          );
+          const previous = cachedById.get(entityId);
+          if (
+            previous?.revision === revision &&
+            previous.changeSeq === changeSeq &&
+            fingerprintDeviceSyncValue(previous.bundle) === fingerprintDeviceSyncValue(bundle)
+          )
+            continue;
           bundleStore.put({
             entityId,
             revision,

@@ -3,7 +3,14 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { fingerprintDeviceSyncValue } from '../shared/sync/deviceProtocol';
-import type { FocusMetadataV2, SyncV2Change, SyncV2Mutation } from '../shared/sync/v2Protocol';
+import type {
+  FocusLedgerCorrectionV2,
+  FocusLedgerV2,
+  FocusMetadataV2,
+  SyncV2Change,
+  SyncV2Mutation,
+} from '../shared/sync/v2Protocol';
+import { readMobileCache } from '../src/mobile/cache';
 import {
   applyMobileV2ChangesAndCheckpoint,
   claimMobileV2Outbox,
@@ -49,6 +56,87 @@ const mutation: SyncV2Mutation = {
 
 describe('mobile Sync v2 persistence', () => {
   beforeEach(deleteDatabase);
+
+  it('projects a desktop segment correction onto an already cached session', async () => {
+    const owner = checkpoint('c0', 'phone');
+    await writeMobileV2Bootstrap(owner);
+    const segment = (id: string, startedAt: number) => ({
+      id,
+      sessionId: payload.sessionId,
+      startedAt,
+      endedAt: startedAt + 60_000,
+      activeElapsedMs: 60_000,
+      taskId: null,
+      taskSource: null,
+      title: null,
+      note: null,
+      tomatodoSubject: null,
+      createdAt: startedAt,
+      updatedAt: startedAt + 60_000,
+    });
+    const ledger: FocusLedgerV2 = {
+      sessionId: payload.sessionId,
+      startedAt: 1,
+      endedAt: 120_001,
+      status: 'finished',
+      activeElapsedMs: 120_000,
+      pausedElapsedMs: 0,
+      wallElapsedMs: 120_000,
+      originDeviceId: 'desktop',
+      segments: [segment('keep', 1), segment('delete', 60_001)],
+      pauses: [],
+    };
+    const correction: FocusLedgerCorrectionV2 = {
+      correctionId: 'remove-segment',
+      sessionId: ledger.sessionId,
+      baseLedgerRevision: 1,
+      before: ledger,
+      after: { ...ledger, segments: ledger.segments.slice(0, 1), activeElapsedMs: 60_000 },
+      reason: 'focus_segment_deleted',
+      createdAt: 130_000,
+      createdByDeviceId: 'desktop',
+    };
+    const put = (
+      entityType: SyncV2Change['entityType'],
+      entityId: string,
+      value: SyncV2Change['payload'],
+      changeSeq: number,
+    ): SyncV2Change => ({
+      entityType,
+      entityId,
+      changeSeq,
+      revision: 1,
+      fingerprint: fingerprintDeviceSyncValue({ deleted: false, payload: value }),
+      payload: value,
+      deleted: false,
+      sourceDeviceId: 'desktop',
+    });
+    await applyMobileV2ChangesAndCheckpoint({
+      changes: [
+        put('focus_ledger_v2', ledger.sessionId, ledger, 1),
+        put('focus_metadata_v2', ledger.sessionId, payload, 2),
+      ],
+      checkpoint: { ...owner, cursor: 'c2' },
+      serverTime: 2,
+      deviceId: 'phone',
+    });
+    expect((await readMobileCache()).bundles[0].bundle.session.activeElapsedMs).toBe(120_000);
+
+    await applyMobileV2ChangesAndCheckpoint({
+      changes: [put('focus_ledger_correction_v2', correction.correctionId, correction, 3)],
+      checkpoint: { ...owner, cursor: 'c3' },
+      serverTime: 3,
+      deviceId: 'phone',
+    });
+    const { bundles } = await readMobileCache();
+    expect(bundles).toHaveLength(1);
+    expect(bundles[0].bundle.session.activeElapsedMs).toBe(60_000);
+    expect(bundles[0].bundle.segments.map(({ id }) => id)).toEqual(['keep']);
+    expect(await readMobileV2EntityState('focus_ledger_v2', ledger.sessionId)).toMatchObject({
+      confirmedRevision: 1,
+      baseSnapshot: ledger,
+    });
+  });
 
   it('claims with a lease, retries after a failure and settles atomically', async () => {
     const owner = checkpoint('c0', 'phone');

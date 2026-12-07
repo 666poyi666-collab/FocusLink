@@ -1049,6 +1049,24 @@ html[data-theme='dark'][data-pal='contrast'] .btn-action-focus {
   transform: translateY(-50%) scaleX(1);
 }
 
+/* 在途态（v1.12.2 交互迭代）：请求还没回来时整行略微降实度，勾选圈禁用。
+   这不是「加载中」的骨架，而是一句「这一行正在落库」——乐观更新已经生效，
+   用户看到的是自己刚做的改动，只有勾选圈暂时不可再点。 */
+.task-entry.is-syncing .entry-title,
+.task-entry.is-syncing .entry-meta {
+  opacity: 0.72;
+  transition: opacity var(--dur-micro, 120ms) ease;
+}
+
+.task-check-circle:disabled {
+  cursor: progress;
+}
+
+.task-check-circle:disabled:hover {
+  border-color: inherit;
+  background: inherit;
+}
+
 /* 恢复闪烁改走伪元素 opacity，不再逐帧重绘整行背景。伪元素只在 .just-restored 存在时生成。 */
 .task-entry.just-restored::after {
   content: '';

@@ -1,6 +1,6 @@
 # FocusLink 后端与共享契约规范
 
-> 状态：v1.x 后端单一真相；当前源码基线 v1.9.3。移动端本机可用性修复自 v1.7.4 起已随版本安装；Electron 主进程、IPC 与云端 wire shape 保持现有边界。
+> 状态：v1.x 后端单一真相。当前源码基线 v1.12.5，涵盖单片段删除与移动端账本修正。
 >
 > 边界：Electron 主进程持有计时、持久化、外部服务和窗口事实；renderer 只能通过 preload API 请求能力。
 
@@ -235,6 +235,7 @@ HTTP 严格检查 Host、认证、JSON 字段与大小，不接受任意来源�
 - cloud live 结束必须在同一 authority 中写入 v1 兼容 bundle 与 v2 `focus_ledger_v2`/`focus_metadata_v2`。历史 v1-only 完成账本按有界批次补迁移；已有任一 v2 实体保持不变，不生成重复 ledger/metadata。
 
 - 已结束时间账本不可直接覆盖；时间、segment 或 pause 修正都生成带原因的 correction。
+- 删除已同步片段以原账本 revision 和正文为基线生成 `focus_ledger_correction_v2`，同一修正保留稳定身份，连续删除按提交时间排序。手机和平板把已确认修正投影到统计缓存，选择规则与云端 MCP 共用。缓存投影、修正实体和游标同一事务提交，原始 ledger 仍作为同步基线。
 - metadata 以 base/local/remote 三方比较；标题、学科、任务、备注双边异值进入冲突，标签以稳定 tagId 合并。
 - 业务写入与 Outbox 同事务；`uploading` 持有有期限 lease；只有 `applied/duplicate` 原子更新 base 后删除 Outbox。
 - Bootstrap 固定为 `uninitialized → inventory-uploaded → manifest-received → base-established → v2-active`。generation 或 epoch 改变时保留 Outbox 并重新建立 base。
@@ -352,6 +353,7 @@ Provider 的稳定能力应包括：
 - 设置更新采用局部对象并与完整设置递归合并；缺失字段表示不修改。
 - 慢请求使用 request id 或版本防止旧响应覆盖新状态。
 - `sessions.analytics(range)` 是严格只读、范围有界的统计接口。数据库必须选择与范围相交的会话，而不是只按 `started_at` 落点筛选；共享聚合器按自然日裁切 Session、Segment 与 PauseEvent，跨午夜/跨月/跨年数据不得整段归到开始日。该接口不得修改计时、同步队列或外部服务状态。
+- `segments.delete(id)` 只接受已经结束的本机片段与会话。SQLite 同一事务移除片段和它的滴答待投递项、解除暂停对片段的引用、重算专注与暂停合计并推进会话版本。结束时间、会话墙钟跨度和独立暂停保留，成功后发送 `records:changed`。片段已有滴答记录时先按原策略清理对应记录。番茄 To-do 整场记录保留。
 - 2026-09-10 观察区间收束（覆盖上一条的整日观察口径，但保留「整日累加不裁夜」）：`buildCalendarDayLedger` 现额外启用 `capObservationAtLastRecord`，观察区间 = 当日首条真实记录起点 → 当日末条真实记录终点（今天封顶 now，历史日封顶次日零点）。空档因此只反映**记录区间内部的空闲**，睡眠与未记录时段不再计入空档；`focus + pause + gap = observation` 不变量在收束后的区间内成立。产品统计的逐日总量仍按完整自然日累加（凌晨与深夜一律计入）。参数化 `buildDayLedger` 保持默认 `false` 以保留显式日间分析能力。实测后果：单会话日显示「空档 00:00:00 / 时间利用率 100%」；若需呈现「这一天有多少时间没在专注」，必须新增以有效时段为分母的独立指标，禁止回退整日空档口径。
 - 2026-09-08 产品统计修正优先于下述旧默认有效日口径：desktop/mobile 均调用共享 `buildCalendarDayLedger`，显式窗口为本地 00:00–24:00，今天截至 now，包含凌晨与深夜。参数化 `buildDayLedger` 仍允许显式日间分析，但产品 Dashboard 不使用其 07:00–22:00 默认值。首个真实 focus 才建立观察起点，空白日不制造空档，estimated 不混入精确三分类。
 - `shared/dayLedgerAnalytics.ts` 是有效日与空档分析的唯一纯函数真值，结果通过 `SessionAnalyticsResult.dayLedgers` 暴露给桌面与移动 renderer。默认有效日为 07:00–22:00；观察起点只认真实 segment 边界，pause 以真实 `PauseEvent` 为准并在重叠时优先分类，gap 只在内存中由观察区间内 focus/pause 并集的补集推导，禁止新增 gap 表或同步实体。三类精确时长必须满足 `focus + pause + gap = observation`。

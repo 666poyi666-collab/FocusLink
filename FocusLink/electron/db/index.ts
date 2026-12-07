@@ -5,7 +5,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { logger } from '../logger.js';
 import { SCHEMA_SQL } from './schema.js';
-import { noteRecordMutated } from '../automation/recordVersioning.js';
+import {
+  bumpRecordVersion,
+  noteRecordMutated,
+  publishRecordMutation,
+} from '../automation/recordVersioning.js';
 import { mapPauseRow, mapSegmentRow, mapSessionRow } from './rows.js';
 import type { PauseRow, SegmentRow, SessionRow } from './rows.js';
 import type {
@@ -543,7 +547,7 @@ export function listSegments(sessionId: string): FocusSegment[] {
   return rows.map(mapSegmentRow);
 }
 
-export function deleteSegment(id: string): void {
+export function deleteSegment(id: string, updatedAt = Date.now()): void {
   const db = getDb();
   const row = db.prepare('SELECT session_id FROM focus_segments WHERE id = ?').get(id) as
     { session_id: string } | undefined;
@@ -558,9 +562,44 @@ export function deleteSegment(id: string): void {
          pause_elapsed_ms = COALESCE((SELECT SUM(duration_ms) FROM pause_events WHERE session_id = ?), 0),
          updated_at = ?
        WHERE id = ?`,
-    ).run(row.session_id, row.session_id, Date.now(), row.session_id);
+    ).run(row.session_id, row.session_id, updatedAt, row.session_id);
   });
   tx();
+}
+
+export function deleteFinishedSegment(id: string): boolean {
+  const db = getDb();
+  const change = db.transaction(() => {
+    const segment = getSegment(id);
+    if (!segment) return null;
+    const session = getSession(segment.sessionId);
+    if (
+      !session ||
+      session.status === 'active' ||
+      session.endedAt === null ||
+      segment.endedAt === null
+    ) {
+      throw new Error('专注结束后才能删除片段。');
+    }
+
+    const now = Math.max(Date.now(), session.updatedAt + 1);
+    // A pause is its own recorded interval. Detach its reference before removing the focus row.
+    db.prepare(
+      'UPDATE pause_events SET segment_id = NULL, updated_at = ? WHERE segment_id = ?',
+    ).run(now, id);
+    deleteSegment(id, now);
+    const domain = 'human' as const;
+    return {
+      ...bumpRecordVersion(db, { sessionId: session.id, domain, now }),
+      sessionId: session.id,
+      domain,
+      sourceClient: 'ipc:delete-segment',
+      observedAt: now,
+    };
+  })();
+  if (!change) return false;
+  publishRecordMutation(change);
+  return true;
 }
 
 /** 外部删除前先撤掉待处理队列，防止云记录在删除过程中被后台重建。 */

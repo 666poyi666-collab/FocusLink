@@ -185,7 +185,9 @@ export interface SessionAnalyticsResult {
 }
 
 export interface SegmentDeleteResult {
+  /** Whether a linked dida focus record was removed. */
   cloudDeleted: boolean;
+  /** Kept for IPC compatibility. Single-segment deletion preserves session-level records. */
   tomatodoDeleted: number;
 }
 

@@ -155,7 +155,9 @@ describe('mobile canonical Sync v2 recovery', () => {
     });
   });
 
-  it('rejects an ahead cursor without exchange or legacy fallback', async () => {
+  it('self-heals an ahead cursor instead of wedging sync forever', async () => {
+    // 服务端换过实例或重建过账号时，本地 cursor 会永远超前；以前这里直接失败，
+    // 手机就再也同步不了。契约：丢掉本地游标，从当前 epoch 重新拉一遍。
     await writeMobileV2Bootstrap({
       key: 'syncV2.bootstrap',
       state: 'v2-active',
@@ -174,19 +176,25 @@ describe('mobile canonical Sync v2 recovery', () => {
       vi.fn(async (url: string | URL | Request) => {
         const parsed = new URL(String(url));
         paths.push(parsed.pathname);
-        return json(status(3));
+        if (parsed.pathname === '/sync/v2/status') return json(status(3));
+        return json(page());
       }),
     );
-    await expect(
-      runMobileSyncV2({
-        endpoint: FOCUSLINK_CANONICAL_SYNC_ORIGIN,
-        token: NEW_TOKEN,
-        deviceId: 'ignored',
-      }),
-    ).rejects.toMatchObject({ code: 'cursor_ahead' });
-    expect(paths).toEqual(['/sync/v2/status']);
+    const result = await runMobileSyncV2({
+      endpoint: FOCUSLINK_CANONICAL_SYNC_ORIGIN,
+      token: NEW_TOKEN,
+      deviceId: 'ignored',
+    });
+    expect(result.cursor).toBe('c0');
+    expect(paths).toContain('/sync/v2/status');
+    expect(paths).toContain('/sync/v2/exchange');
+    expect(await readMobileV2Bootstrap()).toMatchObject({
+      state: 'v2-active',
+      cursor: 'c0',
+      boundDeviceId: NEW_DEVICE_ID,
+    });
     expect(await readMobileV2Status(NEW_DEVICE_ID)).toMatchObject({
-      lastErrorCode: 'cursor_ahead',
+      lastErrorCode: null,
     });
   });
 

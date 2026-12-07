@@ -16,6 +16,7 @@
 /FocusLink/.visual-review-*/
 /FocusLink/NVIDIA Corporation/
 release/
+!FocusLink/scripts/release/
 # Versioned release-v*/ directories are the reproducible delivery record. Their
 # two LFS executables, SHA256SUMS.txt and RELEASE_NOTES.md must remain visible.
 /release-v*/win-unpacked/
