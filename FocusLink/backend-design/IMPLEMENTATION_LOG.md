@@ -1,5 +1,36 @@
 # FocusLink 实施日志
 
+## 2026-12-14 · FL-REQ-20261214-PC · v1.13.0
+
+**结论**
+
+Windows 限流接管和升级检查已进入候选。公网限流，旧版仍有实时会话，覆盖安装阻塞。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 普通开始、带任务开始、暂停后继续和结束在修复前均返回 HTTP 429，修复后通过，409 仍拒绝 | `tests/timerLiveOfflineFallback.test.ts:189` | 实测 |
+| ② | Node 22.22.2、npm 10.9.9，格式、类型、lint、1,873 项测试及官方源运行依赖审计通过，lint 有 2 项历史警告 | `release-v1130/RELEASE_NOTES.md:23` | 实测 |
+| ③ | 解包版和便携版回读 1.13.0、fd50d22，Electron 回归与隔离断线开始、结束通过。打包前后 LFS 临时区均为 0 字节 | `shared/version.generated.ts:2` | 实测 |
+| ④ | 冷启动一轮 4,468 毫秒，独立复测 749、772 毫秒，原预算 4,000 毫秒 | `release-v1130/RELEASE_NOTES.md:26` | 实测 |
+| ⑤ | 账号探测与当前实时重连返回 429，安装版 EXE 与卸载登记均为 1.12.9，保留旧进程 | `release-v1130/RELEASE_NOTES.md:9` | 实测 |
+| ⑥ | 便携版测试曾残留 5 个进程，定向回收后为 0 个。改用进程树回读后两轮预算均通过 | `scripts/verify/isolated-process-tree.mjs:32` | 实测 |
+
+**问题**
+
+- P0 云端限流 — 尚未确认当前会话已同步，未执行真实结束 — ⑤
+- P1 覆盖安装待确认 — 未关闭用户的活动窗口，未验证安装后可见性 — ⑤
+- P2 启动时间波动 — 保留单次超预算记录 — ④
+
+**改动**
+
+- `electron/timer/focusTimerController.ts` 与测试沿用既有接管策略，拒绝陈旧限流响应。
+- `build/installer.nsh` 与测试限制退出等待，保留未知错误并检查升级结果。
+- `vite.config.ts`、`vitest.config.ts` 兼容映射盘符。Electron 运行时复制至短路径后回归通过。
+- `scripts/verify/` 两个自检脚本共用进程回收，测试脚本调整未重打产品包。
+- 用户限定 PC。小米、华为均未构建或安装，仅同步 Android 版本元数据。未创建 tag 或公开 Release。
+
 ## 2026-12-08 · `FL-REQ-20261208-STATS-LENS` · v1.12.7 统计视角层
 
 **结论**

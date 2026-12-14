@@ -67,6 +67,19 @@ describe('Windows installer process policy', () => {
     expect(installerScript).toContain('focuslink_no_processes');
   });
 
+  it('cleans the portable wrapper and its descendants without touching unrelated instances', async () => {
+    const modulePath = '../scripts/verify/isolated-process-tree.mjs';
+    const { descendants } = await import(modulePath);
+    expect(descendants(50, '81|62\r\n62|50\r\n71|1\r\n50|1\r\n72|71')).toEqual([50, 62, 81]);
+    expect(() => descendants(0, '1|0')).toThrow();
+    expect(() => descendants(50, '')).toThrow();
+    for (const file of ['perf-budget', 'packaged-startup']) {
+      expect(readFileSync(resolve('scripts/verify/' + file + '.mjs'), 'utf8')).toContain(
+        'await stopIsolatedTree(',
+      );
+    }
+  });
+
   it('never scans other accounts or walks the Chromium process tree', () => {
     expect(installerScript).not.toMatch(/nsProcess::/);
     expect(installerScript).not.toMatch(/\btasklist\b/i);

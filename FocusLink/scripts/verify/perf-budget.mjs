@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stopIsolatedTree } from './isolated-process-tree.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -366,25 +367,6 @@ function p75(values) {
   return sorted[Math.floor((sorted.length - 1) * 0.75)];
 }
 
-function processTreeGone(rootPid) {
-  try {
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        'Get-Process -Id ' + rootPid + ' -ErrorAction SilentlyContinue | Out-Null',
-      ],
-      {
-        windowsHide: true,
-      },
-    );
-    return false;
-  } catch {
-    return true;
-  }
-}
-
 async function measureTarget(target, problems) {
   const staged = stageArtifact(target.exe);
   const port = PORT_MIN + Math.floor(Math.random() * (PORT_MAX - PORT_MIN));
@@ -498,23 +480,10 @@ async function measureTarget(target, problems) {
     }
     if (child && child.pid) {
       try {
-        execFileSync(
-          'powershell',
-          [
-            '-NoProfile',
-            '-Command',
-            'Stop-Process -Id ' + child.pid + ' -Force -ErrorAction SilentlyContinue',
-          ],
-          {
-            windowsHide: true,
-          },
-        );
-      } catch {
-        /* ignore */
+        await stopIsolatedTree(child.pid);
+      } catch (error) {
+        problems.push(target.kind + ' 实例回收失败 ' + String(error));
       }
-      await delay(500);
-      if (!processTreeGone(child.pid))
-        problems.push(target.kind + ' 实例回收失败（pid ' + child.pid + ' 仍在）');
     }
     for (const p of [staged.root, userDataDir]) {
       try {

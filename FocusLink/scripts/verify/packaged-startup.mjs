@@ -34,6 +34,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stopIsolatedTree } from './isolated-process-tree.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -151,84 +152,6 @@ function pushRing(ring, chunk, max) {
 function ringTail(ring) {
   const text = ring.join('').trim();
   return text.length > 0 ? text.slice(-1500) : '(空)';
-}
-
-/* ─── 进程树：只碰自己拉起的 pid 与子孙（FL-INSTALL-012） ─── */
-
-function processTree(rootPid) {
-  let raw = '';
-  try {
-    raw = execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId; $all | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)" }',
-      ],
-      { encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
-    );
-  } catch {
-    return [rootPid];
-  }
-  const parents = new Map();
-  for (const line of raw.split('\n')) {
-    const [pidText, parentText] = line.trim().split('|');
-    if (pidText) parents.set(Number(pidText), Number(parentText));
-  }
-  const tree = new Set([rootPid]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const [pid, parent] of parents) {
-      if (tree.has(parent) && !tree.has(pid)) {
-        tree.add(pid);
-        grew = true;
-      }
-    }
-  }
-  return [...tree];
-}
-
-function pidAlive(pid) {
-  try {
-    const raw = execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'if (Get-Process -Id ' +
-          pid +
-          " -ErrorAction SilentlyContinue) { 'alive' } else { 'gone' }",
-      ],
-      { encoding: 'utf8', windowsHide: true },
-    ).trim();
-    return raw === 'alive';
-  } catch {
-    return false;
-  }
-}
-
-function killTree(rootPid) {
-  const pids = processTree(rootPid);
-  for (const pid of pids.reverse()) {
-    try {
-      execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Stop-Process -Id ' + pid + ' -Force -ErrorAction SilentlyContinue',
-        ],
-        { encoding: 'utf8', windowsHide: true },
-      );
-    } catch {
-      /* 已经退出 */
-    }
-  }
-  return pids;
 }
 
 /* ─── 产物元数据（只读版本资源，不复制文件） ─── */
@@ -547,9 +470,8 @@ async function verifyOne(target, options, index) {
     }
     try {
       if (app && app.pid) {
-        cleanup.pids = killTree(app.pid);
-        await delay(600);
-        cleanup.gone = !pidAlive(app.pid);
+        cleanup.pids = await stopIsolatedTree(app.pid);
+        cleanup.gone = true;
       } else {
         /* 进程根本没拉起来（spawn ENOENT 等）：没有实例可回收，不算 FL-INSTALL-012。 */
         cleanup.gone = true;
