@@ -128,10 +128,14 @@ function jsonResponse(body: unknown, status = 200) {
   } as unknown as Response;
 }
 
-function installFetch(commandBehaviour: 'offline' | 'conflict') {
+function installFetch(
+  commandBehaviour: 'offline' | 'conflict' | 'limited',
+  initial: unknown = runningSnapshot(Date.now()),
+) {
   const mock = vi.fn(async (input: any, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/sync/v2/live/command')) {
+      if (commandBehaviour === 'limited') return jsonResponse({}, 429);
       if (commandBehaviour === 'conflict') return jsonResponse({ error: 'conflict' }, 409);
       throw new TypeError('fetch failed');
     }
@@ -149,7 +153,7 @@ function installFetch(commandBehaviour: 'offline' | 'conflict') {
         );
       });
     }
-    return jsonResponse(runningSnapshot(Date.now()));
+    return jsonResponse(initial);
   });
   (globalThis as any).fetch = mock;
   return mock;
@@ -180,6 +184,55 @@ describe('实时专注断网兜底', () => {
   afterEach(() => {
     controller.dispose();
     (globalThis as any).fetch = realFetch;
+  });
+
+  it.each(['toggle', 'task'])('429 时从空闲本机开始 %s', async (entry) => {
+    installFetch('limited', {
+      protocolVersion: 1,
+      serverTime: Date.now(),
+      snapshot: { revision: 7, state: 'idle', session: null },
+    });
+    controller.reloadConfiguration();
+    await waitFor(() => (controller as any).liveMode, '握手');
+    const result =
+      entry === 'toggle'
+        ? await controller.toggle()
+        : await controller.startWithTask('task-1', 'local', '写作');
+    expect(result.state).toBe('running');
+    expect(memDb.sessions).toHaveLength(1);
+    expect((controller as any).liveMode).toBe(false);
+  });
+
+  it.each(['resume', 'stop'])('暂停后 %s 遇到 429 时只接管一次', async (action) => {
+    const now = Date.now();
+    const base = runningSnapshot(now);
+    const pause = now - 180000;
+    const session = {
+      ...base.snapshot.session,
+      state: 'paused',
+      activeElapsedMs: 420000,
+      pauseElapsedMs: 180000,
+      currentPauseStartedAt: pause,
+      segments: [{ ...base.snapshot.session.segments[0], endedAt: pause }],
+      pauses: [
+        {
+          id: '11111111-2222-3333-4444-555555555556',
+          segmentId: REMOTE_SEGMENT_ID,
+          startedAt: pause,
+          endedAt: null,
+        },
+      ],
+    };
+    installFetch('limited', { ...base, snapshot: { ...base.snapshot, state: 'paused', session } });
+    controller.reloadConfiguration();
+    await waitFor(() => controller.getSnapshot().state === 'paused', '暂停快照');
+    if (action === 'resume') expect((await controller.resume()).state).toBe('running');
+    const result = await controller.stop();
+    expect(result.state).toBe('finished');
+    expect(result.sessionId).toBe(REMOTE_SESSION_ID);
+    expect(result.activeElapsedMs + result.pauseElapsedMs).toBe(result.wallElapsedMs);
+    expect(memDb.sessions).toHaveLength(1);
+    expect((controller as any).liveMode).toBe(false);
   });
 
   it('实时命令传输失败时，结束专注落到本机账本且沿用远端 id', async () => {

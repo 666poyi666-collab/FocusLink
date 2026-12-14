@@ -51,6 +51,22 @@ describe('Windows installer process policy', () => {
     expect(installerScript).not.toContain('StrCpy $R7 "$INSTDIR"');
   });
 
+  it('bounds shutdown and preserves unknown uninstall failures in silent upgrades', () => {
+    expect(installerScript).not.toMatch(/nsExec::Exec (?!\/TIMEOUT=)/);
+    expect(installerScript).toContain('IfSilent');
+    expect(installerScript).toContain(
+      'ReadRegStr $R8 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"',
+    );
+    expect(installerScript).toContain('StrCmp $R8 "${VERSION}"');
+    expect(installerScript).toContain('SetErrorLevel 3');
+    expect(installerScript).toContain('StrCmp $R0 "2"');
+    expect(installerScript).toContain('IfFileExists "$installationDir\\resources\\app.asar"');
+    expect(installerScript).toContain(
+      'IfFileExists "$installationDir\\${APP_EXECUTABLE_FILENAME}"',
+    );
+    expect(installerScript).toContain('focuslink_no_processes');
+  });
+
   it('never scans other accounts or walks the Chromium process tree', () => {
     expect(installerScript).not.toMatch(/nsProcess::/);
     expect(installerScript).not.toMatch(/\btasklist\b/i);

@@ -275,7 +275,9 @@ export class FocusTimerController {
       reason:
         error instanceof LiveFocusHttpError && (error.status === 401 || error.status === 403)
           ? 'credential-rejected'
-          : 'transport-unavailable',
+          : error instanceof LiveFocusHttpError && error.status === 429
+            ? 'rate-limited'
+            : 'transport-unavailable',
     });
     return startLocal();
   }
@@ -407,6 +409,7 @@ export class FocusTimerController {
     } else {
       command = { ...base, action };
     }
+    const generation = this.generation;
     const response = await this.request(LIVE_FOCUS_COMMAND_PATH, connection, {
       method: 'POST',
       body: JSON.stringify({
@@ -414,6 +417,19 @@ export class FocusTimerController {
         deviceId: connection.deviceId,
         command,
       }),
+    }).catch((error: unknown) => {
+      // 等待限流响应期间，长轮询可能已切换会话，不能把旧操作应用到新快照。
+      if (
+        error instanceof LiveFocusHttpError &&
+        error.status === 429 &&
+        (generation !== this.generation ||
+          !this.isCurrentConnection(connection) ||
+          base.expectedRevision !== this.liveRevision ||
+          current.sessionId !== this.snapshot.sessionId)
+      ) {
+        throw new Error('实时专注状态已更新，请核对后重试');
+      }
+      throw error;
     });
     const value = (await response.json()) as LiveFocusSnapshotResponse & {
       ack: { status: string; errorCode: string | null; completedEntityId: string | null };
@@ -1045,7 +1061,7 @@ function isTransportFailure(error: unknown): boolean {
 function isLocalStartFallbackFailure(error: unknown): boolean {
   return (
     isTransportFailure(error) ||
-    (error instanceof LiveFocusHttpError && (error.status === 401 || error.status === 403))
+    (error instanceof LiveFocusHttpError && [401, 403, 429].includes(error.status))
   );
 }
 
@@ -1053,6 +1069,7 @@ function isLocalStartFallbackFailure(error: unknown): boolean {
  * 能不能把一条进行中的实时会话降级到本机账本。
  * - 传输层失败 / 控制请求超时：服务不可达或结果未知，本地接管是唯一可行路径。
  * - 401/403：凭据被拒，实时通道对本机不可用，用户在断网态也必须能结束专注。
+ * - 429：实时服务限流时沿用断线接管，不重复投递命令，也不伪造远端确认。
  * - 其它（HTTP 4xx 语义拒绝、ack conflict/rejected）保持上抛，让冲突可见。
  */
 function canLocalizeActiveLiveSession(error: unknown): boolean {
