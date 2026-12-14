@@ -2,9 +2,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron/simple';
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
 
 const buildMetadata = process.env.FOCUSLINK_BUILD_METADATA_FILE;
 const sharedResolve = {
+  // Windows 映射盘符下，入口和 HTML 内联样式必须沿用同一条路径。
+  preserveSymlinks: path.parse(realpathSync.native(process.cwd())).root !== path.parse(process.cwd()).root,
   alias: {
     '@': path.resolve(__dirname, 'src'),
     '@shared': path.resolve(__dirname, 'shared'),
