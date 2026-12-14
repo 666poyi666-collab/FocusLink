@@ -157,6 +157,74 @@ export interface SessionAnalyticsTimelineItem {
   taskId: string | null;
 }
 
+/** 请求窗口内的暂停汇总；items 是裁剪后的副本，不是原始 PauseEvent。 */
+export interface SessionAnalyticsPauseSummary {
+  /** 起点落在请求窗口内的暂停段数量（跨窗口暂停只进 items 与 totalMs）。 */
+  count: number;
+  /** 与请求窗口有交集的暂停按裁剪后时长累加。 */
+  totalMs: number;
+  /** 与请求窗口有交集的暂停里最长的一次（已裁剪）。 */
+  longestMs: number;
+  /** count > 0 ? totalMs / count : 0。 */
+  averageMs: number;
+  items: Array<{ start: number; end: number; durationMs: number }>;
+}
+
+/** 与请求窗口等长的紧邻前一段（不包含当前窗口）。 */
+export interface SessionAnalyticsComparison {
+  previousActiveMs: number;
+  deltaMs: number;
+  /** 上一周期为 0 时为 null，避免除零造出一个假比例。 */
+  deltaRatio: number | null;
+}
+
+/**
+ * 最近 30 个自然日（含今天）的一格热力。
+ *
+ * 窗口外固定 activeMs=0 / inRange=false：热力只展示请求区间内的真实账本，
+ * 不用范围外的数据凑色块。
+ */
+export interface SessionAnalyticsHeatmapDay {
+  /** Local natural day, `YYYY-MM-DD`. */
+  date: string;
+  activeMs: number;
+  /** 0=0, 1=<25%, 2=<50%, 3=<75%, 4=其余；按热力窗口内最大值四等分。 */
+  level: 0 | 1 | 2 | 3 | 4;
+  /** 是否落在请求区间内。 */
+  inRange: boolean;
+}
+
+/**
+ * One session's contribution to one local natural day inside the requested range.
+ *
+ * When the range covers a session, summing `activeMs` across its slices equals the
+ * session's whole effective focus. `start`/`end` are the half-open intersection with
+ * that day (and the range); `fullStart`/`fullEnd` keep the real session bounds for
+ * "open the full session".
+ */
+export interface SessionDaySlice {
+  sessionId: string;
+  /** Local natural day key, `YYYY-MM-DD`. */
+  date: string;
+  /** Half-open intersection start on that day: `[start, end)`. */
+  start: number;
+  end: number;
+  /** Effective focus inside the day intersection. */
+  activeMs: number;
+  /** Pause time inside the day intersection. */
+  pauseMs: number;
+  /** Whether the whole session starts before this day or ends after it. */
+  crossDay: boolean;
+  /** Real session start, even when this slice is clipped to the day. */
+  fullStart: number;
+  /** Real session end; `null` while the session is still running. */
+  fullEnd: number | null;
+  /** Day-clipped copies, never the original records. */
+  segments: FocusSegment[];
+  /** Day-clipped copies, never the original records. */
+  pauses: PauseEvent[];
+}
+
 export interface SessionAnalyticsResult {
   range: SessionAnalyticsRange;
   daily: SessionAnalyticsDaily[];
@@ -167,6 +235,8 @@ export interface SessionAnalyticsResult {
   /** 每个会话在当前统计范围内裁剪后的有效专注，用于“最长一轮”等范围 KPI。 */
   sessionActive: Array<{ sessionId: string; activeMs: number }>;
   timeline: SessionAnalyticsTimelineItem[];
+  /** Per-session natural-day slices clipped to the requested range. */
+  daySlices: SessionDaySlice[];
   /** Shared, derived-only effective-day ledgers. Gap is never persisted. */
   dayLedgers: DayLedgerAnalytics[];
   totals: {
@@ -175,6 +245,14 @@ export interface SessionAnalyticsResult {
     wallMs: number;
     sessionCount: number;
   };
+  /** 暂停视角：窗口内次数、裁剪总时长与最长一次。 */
+  pauseSummary: SessionAnalyticsPauseSummary;
+  /** 环比：当前窗口对比等长的紧邻前一段。 */
+  comparison: SessionAnalyticsComparison;
+  /** 最近 30 个自然日（含今天）的热力。 */
+  heatmap: SessionAnalyticsHeatmapDay[];
+  /** 从今天（或区间末尾）往前连续有专注的自然日数。 */
+  streak: number;
   stability: {
     activeDays: number;
     calendarDays: number;
@@ -185,7 +263,9 @@ export interface SessionAnalyticsResult {
 }
 
 export interface SegmentDeleteResult {
+  /** Whether a linked dida focus record was removed. */
   cloudDeleted: boolean;
+  /** Kept for IPC compatibility. Single-segment deletion preserves session-level records. */
   tomatodoDeleted: number;
 }
 

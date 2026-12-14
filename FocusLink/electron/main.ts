@@ -1472,7 +1472,10 @@ app.whenReady().then(async () => {
       });
     }
   }
-  localTimer = new TimerManager();
+  localTimer = new TimerManager({
+    idleAutoPauseSeconds: settings.idleAutoPauseSeconds,
+    getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+  });
   timer = new FocusTimerController(localTimer);
   timer.setSegmentBehavior(settings.segmentBehavior);
   automationService = startAutomationService(timer);
@@ -1525,6 +1528,7 @@ app.whenReady().then(async () => {
     // 计时行为变更
     if (domains.includes('general')) {
       timer.setSegmentBehavior(s.segmentBehavior);
+      localTimer?.setIdleAutoPauseSeconds(s.idleAutoPauseSeconds);
     }
     if (domains.includes('deviceSync')) {
       timer.reloadConfiguration();

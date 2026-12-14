@@ -747,6 +747,49 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   opacity: 0.75;
 }
 
+/* 范围/分类切换时旧读数继续显示，只用这一枚轻标记说明正在换数据。
+   不做整页遮罩、不做骨架 —— 切换范围不该让用户失去当前看到的数字。 */
+.stats-pending-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: rgb(var(--app-surface-2) / 0.8);
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.stats-pending-dot::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: stats-pending-pulse 1s ease-in-out infinite;
+}
+
+@keyframes stats-pending-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-pending-dot::before {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .stats-page .stats-scroll-area {
   flex: 1;
   min-height: 0;
@@ -1253,6 +1296,30 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   align-items: center;
   position: relative;
   cursor: pointer;
+  /* 柱子现在是真正的按钮：清掉 button 的默认外观，让它继续读起来是一根柱子。 */
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.bar-col:disabled {
+  cursor: default;
+}
+
+/* 时段下钻选中态（v1.12.2）：柱体整根提亮并带一圈强调色描边，
+   让「当前账本只筛了这一小时」在图上就能看出来，而不是只靠工具栏的 chip。 */
+.bar-col.is-drilled::before {
+  opacity: 1;
+  background: rgb(var(--app-accent) / 0.14);
+  box-shadow: inset 0 0 0 1px rgb(var(--app-accent) / 0.55);
+}
+
+.bar-col.is-drilled .bar-seg-focus {
+  filter: saturate(1.15);
 }
 
 .bar-col::before {
@@ -1397,6 +1464,14 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
 .period-cap-card.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* 时段下钻选中态：与 active（纯视觉高亮）区分开——
+   这个状态下账本真的被筛到了该时段，卡片要给出更实的确认感。 */
+.period-cap-card.is-drilled {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgb(var(--app-accent) / 0.45);
 }
 
 .period-cap-head {
@@ -2151,8 +2226,10 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   margin: 0 0 2px 12px;
 }
 
-.stats-page .seg-mini-row .sc-link-btn {
-  align-self: flex-start;
+.stats-page .seg-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin: 2px 0 0 12px;
 }
 
@@ -2801,5 +2878,900 @@ html[data-density='compact'] .stats-page .dashboard-card-tile {
   .stats-page .ledger-filter {
     padding: 10px 20px;
     border-bottom: 1px solid var(--rule);
+  }
+}
+
+/* ── 16. 桌面统计按天切片（v1.12.6）：可验收的视觉规格 ──
+   12 列 / 内容最大宽 1440 / 左右 32 / 卡片间距 16 / 圆角 12 / 内边距 20 /
+   1px 低对比描边；不用阴影、毛玻璃、渐变；字号 20 / 44 / 14 / 12 / 13；
+   数字 tabular-nums 右对齐、单位小一号同基线；柱宽 10 / 圆角 2 / 间距 4 /
+   基线 1px；动效只允许 120 / 200 / 320ms 的 opacity / transform。 */
+.stats-page {
+  --stats-content-max: 1440px;
+  --stats-gutter: 32px;
+  --stats-card-gap: 16px;
+  --stats-card-radius: 12px;
+  --stats-card-pad: 20px;
+  --stats-hairline: 1px solid var(--border-subtle);
+  --stats-motion-120: 120ms;
+  --stats-motion-200: 200ms;
+  --stats-motion-320: 320ms;
+}
+
+.stats-page .stats-scroll-area {
+  padding-left: var(--stats-gutter);
+  padding-right: var(--stats-gutter);
+  gap: var(--stats-card-gap);
+}
+
+.stats-page .stats-dashboard-grid {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--stats-card-gap);
+  max-width: var(--stats-content-max);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.stats-page .dashboard-card-tile,
+.stats-page .dashboard-card-tile.span-5,
+.stats-page .dashboard-card-tile.span-7,
+.stats-page .dashboard-card-tile:first-child {
+  padding: var(--stats-card-pad);
+  border: var(--stats-hairline);
+  border-radius: var(--stats-card-radius);
+  background: var(--bg-card);
+}
+
+.stats-page .card-widget:not(.deep-dive-box) {
+  border: var(--stats-hairline);
+  border-radius: var(--stats-card-radius);
+  background: var(--bg-card);
+  box-shadow: none;
+}
+
+.stats-page .card-widget {
+  transition:
+    opacity var(--stats-motion-120) var(--ease-standard, ease),
+    transform var(--stats-motion-120) var(--ease-standard, ease);
+}
+
+.stats-page .deep-dive-box {
+  padding: var(--stats-card-pad);
+  border: var(--stats-hairline);
+  border-radius: var(--stats-card-radius);
+  box-shadow: none;
+}
+
+.stats-page .session-card {
+  border: var(--stats-hairline);
+  border-radius: var(--stats-card-radius);
+  box-shadow: none;
+}
+
+.stats-page .session-card.active {
+  border-color: var(--accent);
+  box-shadow: none;
+  outline: 1px solid rgb(var(--app-accent) / 0.55);
+  outline-offset: -1px;
+}
+
+.stats-page .session-select {
+  border-radius: var(--stats-card-radius) var(--stats-card-radius) 0 0;
+}
+
+.stats-page .session-card-stream {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.stats-page .section-title-wrap h3 {
+  font-size: 20px;
+}
+
+.stats-page .hero-time-massive {
+  font-size: 44px;
+}
+
+.stats-page .sc-title {
+  font-size: 14px;
+}
+
+.stats-page .section-title-wrap p,
+.stats-page .sc-meta,
+.stats-page .sc-time-pill,
+.stats-page .spectrum-ticks-row,
+.stats-page .chart-legend-group {
+  font-size: 12px;
+}
+
+.stats-page .period-cap-val,
+.stats-page .period-cap-head {
+  font-size: 13px;
+}
+
+.stats-page .sc-dur,
+.stats-page .seg-dur-txt,
+.stats-page .ledger-totals strong,
+.stats-page .period-cap-val,
+.stats-page .summary-facts dd {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.stats-page .sc-dur,
+.stats-page .seg-dur-txt {
+  display: inline-block;
+  min-width: 4.5em;
+}
+
+.stats-page .dur-unit {
+  font-size: 0.72em;
+  line-height: 1;
+  vertical-align: baseline;
+}
+
+.stats-page .bars-row {
+  gap: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.stats-page .bar-track,
+.stats-page .bar-track.is-daily {
+  max-width: 10px;
+}
+
+.stats-page .bar-seg-focus {
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  transition:
+    opacity var(--stats-motion-120) ease,
+    transform var(--stats-motion-320) var(--ease-out-expo, ease);
+  transform-origin: bottom;
+}
+
+.stats-page .bar-seg-pause {
+  display: none;
+}
+
+.stats-page .spectrum-block {
+  transition:
+    opacity var(--stats-motion-120) ease,
+    transform var(--stats-motion-120) ease;
+}
+
+.stats-page .spectrum-block:hover {
+  filter: none;
+  opacity: 0.86;
+}
+
+.stats-page .spectrum-block.focus {
+  top: 4px;
+  bottom: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.stats-page .spectrum-block.pause {
+  top: calc(50% - 1px);
+  bottom: auto;
+  height: 2px;
+  min-width: 1px;
+  border-radius: 1px;
+  background: var(--pause-color);
+}
+
+.stats-page .spectrum-bar-wrap {
+  background: var(--bg-card);
+}
+
+.stats-page .spectrum-block[data-cross-entry='true']::before,
+.stats-page .spectrum-block[data-cross-exit='true']::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--bg-card);
+  z-index: 2;
+}
+
+.stats-page .spectrum-block[data-cross-entry='true']::before {
+  left: 0;
+}
+
+.stats-page .spectrum-block[data-cross-exit='true']::after {
+  right: 0;
+}
+
+.stats-page .spectrum-block[data-cross-entry='true'] {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.stats-page .spectrum-block[data-cross-exit='true'] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.stats-page .spectrum-cross-badge,
+.stats-page .scope-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  margin-left: 6px;
+  border: var(--stats-hairline);
+  border-radius: 999px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.stats-page .sc-time-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.stats-page .dd-meta-label {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.stats-page .dd-scope-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 0;
+}
+
+.stats-page .dd-scope-note .scope-badge:first-child {
+  margin-left: 0;
+}
+
+.stats-page .chart-legend-note {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.stats-page .bar-hover-tip {
+  box-shadow: none;
+}
+
+.stats-page .bar-col.is-drilled::before {
+  box-shadow: none;
+  outline: 1px solid rgb(var(--app-accent) / 0.55);
+  outline-offset: -1px;
+}
+
+.stats-page .period-cap-card.is-drilled {
+  box-shadow: none;
+  outline: 1px solid rgb(var(--app-accent) / 0.45);
+  outline-offset: -1px;
+}
+
+.stats-page .period-cap-card,
+.stats-page .sc-link-btn,
+.stats-page .session-card {
+  transition:
+    opacity var(--stats-motion-120) ease,
+    transform var(--stats-motion-120) ease;
+}
+
+.stats-page .period-cap-meter > i {
+  transition:
+    opacity var(--stats-motion-120) ease,
+    transform var(--stats-motion-200) var(--ease-out-expo, ease);
+  transform-origin: left;
+}
+
+.stats-page .stats-pending-dot::before {
+  animation: none;
+  opacity: 0.6;
+}
+
+.stats-page .dashboard-card-tile.anim-in-1,
+.stats-page .dashboard-card-tile.anim-in-2,
+.stats-page .dashboard-card-tile.anim-in-3,
+.stats-page .dashboard-card-tile.anim-in-4,
+.stats-page .dashboard-card-tile.anim-in-5 {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-page .card-widget,
+  .stats-page .session-card,
+  .stats-page .spectrum-block,
+  .stats-page .bar-seg-focus,
+  .stats-page .period-cap-card,
+  .stats-page .period-cap-meter > i {
+    transition: none;
+  }
+}
+
+/* ── 17. 桌面统计「视角」层（v1.12.6）：范围 × 视角两层导航与六个视角 ──
+   视觉沿用第 16 节：12 列 / 内容最大宽 1440 / 左右 32 / 卡片间距 16 / 圆角 12 /
+   内边距 20 / 1px 低对比描边；不用阴影、毛玻璃、渐变；字号 20 / 44 / 14 / 12 / 13；
+   数字 tabular-nums 右对齐；动效只允许 120 / 200 / 320ms 的 opacity / transform。 */
+
+/* 侧栏第二层：视角。与第一层范围同处「统计视图」段，用一行小标题隔开。 */
+.stats-page .nav-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stats-page .nav-section-title-sub {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: var(--stats-hairline);
+}
+
+.stats-page .nav-section-aside {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  letter-spacing: 0.08em;
+}
+
+.stats-page .lens-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 4px 0;
+}
+
+.stats-page .lens-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 8px 7px;
+  border: var(--stats-hairline);
+  border-radius: var(--stats-card-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  transition:
+    opacity var(--stats-motion-120) ease,
+    transform var(--stats-motion-120) ease;
+}
+
+.stats-page .lens-item:hover {
+  transform: translateY(-1px);
+}
+
+.stats-page .lens-item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.stats-page .lens-item[aria-selected='true'] {
+  border-color: rgb(var(--app-accent) / 0.45);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.stats-page .lens-item-icon {
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.stats-page .lens-item-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.stats-page .lens-item-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 主区域：一次只渲染一个视角。切视角时舞台按 key 重挂载，只重放 120ms 淡入；
+   高度下限让短视角不会把滚动条抽走，切视角不跳滚动。 */
+.stats-page .stats-lens-stage {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--stats-card-gap);
+  align-content: start;
+  min-height: 420px;
+  animation: stats-lens-fade var(--stats-motion-120) ease both;
+}
+
+@keyframes stats-lens-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 时间轴（Gantt）：左侧 00 / 06 / 12 / 18 / 24 刻度，右侧按真实起止定位的横条。 */
+.stats-page .spectrum-gantt {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  --spectrum-track-h: 240px;
+}
+
+.stats-page .spectrum-axis {
+  position: relative;
+  height: var(--spectrum-track-h);
+}
+
+.stats-page .spectrum-axis-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.stats-page .spectrum-axis-tick:first-child {
+  transform: none;
+}
+
+.stats-page .spectrum-axis-tick:last-child {
+  transform: translateY(-100%);
+}
+
+.stats-page .spectrum-track {
+  position: relative;
+  min-width: 0;
+  height: var(--spectrum-track-h);
+}
+
+.stats-page .spectrum-gridlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.stats-page .spectrum-gridlines > i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.stats-page .spectrum-gridlines > i:first-child,
+.stats-page .spectrum-gridlines > i:last-child {
+  border-top-style: solid;
+}
+
+.stats-page .spectrum-bar-wrap {
+  height: var(--spectrum-track-h);
+  border: 0;
+  border-left: var(--stats-hairline);
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.stats-page .spectrum-block.focus {
+  bottom: auto;
+  height: 8px;
+  min-width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.stats-page .spectrum-legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  flex: none;
+}
+
+.stats-page .spectrum-legend-swatch.is-pause {
+  background: var(--pause-color);
+}
+
+.stats-page .spectrum-block.pause {
+  bottom: auto;
+  height: 2px;
+  min-width: 2px;
+  border-radius: 1px;
+  background: var(--pause-color);
+  z-index: 2;
+}
+
+.stats-page .spectrum-note-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 暂停视角：三个读数 + 暂停分布条 */
+.stats-page .pause-average {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.stats-page .pause-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  margin: 0;
+  padding-top: 14px;
+  border-top: var(--stats-hairline);
+}
+
+/* 三个读数各自成一条「名目 …… 数值」的窄栏：不把数字甩到整行三分之一处，
+   读起来还是同一组 KPI，而不是三张被拉宽的表格。 */
+.stats-page .pause-stat {
+  display: flex;
+  flex: 0 1 240px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 0;
+  margin-right: 28px;
+  padding-right: 28px;
+  border-right: var(--stats-hairline);
+}
+
+.stats-page .pause-stat:last-child {
+  margin-right: 0;
+  padding-right: 0;
+  border-right: 0;
+}
+
+.stats-page .pause-stat dt {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.stats-page .pause-stat dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.stats-page .pause-stat dd.is-pause {
+  color: var(--pause-color);
+}
+
+.stats-page .pause-strip-wrap {
+  padding-top: 10px;
+}
+
+.stats-page .pause-strip {
+  position: relative;
+  height: 20px;
+  border-left: var(--stats-hairline);
+  border-bottom: var(--stats-hairline);
+}
+
+.stats-page .pause-strip-item {
+  position: absolute;
+  top: 7px;
+  height: 6px;
+  min-width: 2px;
+  border-radius: 1px;
+  background: var(--pause-color);
+  transition: opacity var(--stats-motion-120) ease;
+}
+
+.stats-page .pause-strip-item:hover {
+  opacity: 0.82;
+}
+
+.stats-page .pause-strip-ticks {
+  position: relative;
+  height: 16px;
+  margin-top: 2px;
+}
+
+.stats-page .pause-strip-ticks span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.stats-page .pause-strip-ticks span:first-child {
+  transform: none;
+}
+
+.stats-page .pause-strip-ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+/* 对比视角：并列两条 + delta 与比例 */
+.stats-page .compare-head-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stats-page .compare-delta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.stats-page .compare-delta.is-up {
+  color: rgb(var(--app-success));
+}
+
+.stats-page .compare-delta.is-down {
+  color: var(--pause-color);
+}
+
+.stats-page .compare-ratio {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.stats-page .compare-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: var(--stats-hairline);
+}
+
+.stats-page .compare-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.stats-page .compare-row-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.stats-page .compare-track {
+  position: relative;
+  display: block;
+  height: 10px;
+  min-width: 0;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.stats-page .compare-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(var(--compare-fill, 0));
+  transform-origin: left;
+  animation: stats-compare-grow var(--stats-motion-320) var(--ease-out-expo, ease) both;
+}
+
+.stats-page .compare-row.is-previous .compare-bar {
+  background: var(--text-tertiary);
+  opacity: 0.55;
+}
+
+.stats-page .compare-row-value {
+  min-width: 8em;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-primary);
+}
+
+.stats-page .compare-note {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+@keyframes stats-compare-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(var(--compare-fill, 0));
+  }
+}
+
+/* 热力视角：30 个自然日方块，今天描边，streak 在标题右侧 */
+.stats-page .heat30-head-side {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.stats-page .heatmap-streak {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.stats-page .heatmap-streak strong {
+  font-size: 20px;
+  font-weight: 650;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.stats-page .heat30-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.stats-page .heat30-legend > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--heatmap-0);
+}
+
+.stats-page .heat30-legend > i[data-level='1'] {
+  background: var(--heatmap-1);
+}
+
+.stats-page .heat30-legend > i[data-level='2'] {
+  background: var(--heatmap-2);
+}
+
+.stats-page .heat30-legend > i[data-level='3'] {
+  background: var(--heatmap-3);
+}
+
+.stats-page .heat30-legend > i[data-level='4'] {
+  background: var(--heatmap-4);
+}
+
+.stats-page .heat30-grid {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: 4px;
+  padding-top: 8px;
+}
+
+.stats-page .heat30-cell {
+  aspect-ratio: 1;
+  border-radius: 2px;
+  background: var(--heatmap-0);
+  transition: opacity var(--stats-motion-120) ease;
+}
+
+.stats-page .heat30-cell[data-level='1'] {
+  background: var(--heatmap-1);
+}
+
+.stats-page .heat30-cell[data-level='2'] {
+  background: var(--heatmap-2);
+}
+
+.stats-page .heat30-cell[data-level='3'] {
+  background: var(--heatmap-3);
+}
+
+.stats-page .heat30-cell[data-level='4'] {
+  background: var(--heatmap-4);
+}
+
+.stats-page .heat30-cell[data-in-range='false'] {
+  opacity: 0.35;
+}
+
+.stats-page .heat30-cell[data-today='true'] {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.stats-page .heat30-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+@container (max-width: 720px) {
+  .stats-page .spectrum-gantt {
+    grid-template-columns: 28px minmax(0, 1fr);
+    --spectrum-track-h: 200px;
+  }
+
+  .stats-page .heat30-grid {
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+  }
+
+  .stats-page .compare-row {
+    grid-template-columns: 72px minmax(0, 1fr) auto;
+  }
+}
+
+@media (max-width: 979px) {
+  .stats-page .lens-grid {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+    padding: 0;
+    flex: none;
+  }
+
+  .stats-page .lens-item {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+  }
+
+  .stats-page .nav-subsection {
+    display: contents;
+  }
+
+  .stats-page .nav-section-title-sub {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-page .stats-lens-stage,
+  .stats-page .compare-bar,
+  .stats-page .lens-item,
+  .stats-page .pause-strip-item,
+  .stats-page .heat30-cell {
+    animation: none;
+    transition: none;
   }
 }

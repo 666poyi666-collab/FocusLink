@@ -67,6 +67,7 @@ import {
   assertDeviceSyncConnectionCurrent,
   configureDeviceSync,
   flushPendingTaskSnapshotForContractTest,
+  getDeviceSyncHealingStatus,
   getDeviceSyncRuntimeConnection,
   invalidateDeviceSyncConnection,
   publishDeviceTaskSnapshot,
@@ -171,6 +172,26 @@ describe('desktop device sync checkpoints', () => {
     harness.sessions = [finishedSession()];
     harness.inserted = [];
     vi.restoreAllMocks();
+  });
+
+  it('carries the durable retry state additively on the existing status payload', () => {
+    const token = `fl2_account1_desktop1_${'a'.repeat(32)}`;
+    const status = configureDeviceSync({
+      enabled: true,
+      endpoint: 'https://ignored.example.test',
+      autoSync: true,
+      liveControlEnabled: false,
+      accessToken: token,
+    });
+    const healing = (status as typeof status & { healing?: unknown }).healing;
+    expect(healing).toEqual({
+      state: 'idle',
+      attempt: 0,
+      nextRetryAt: null,
+      lastErrorCode: null,
+      updatedAt: expect.any(Number),
+    });
+    expect(getDeviceSyncHealingStatus()).toMatchObject({ state: 'idle' });
   });
 
   it('durably retries the latest PC task snapshot during automatic sync', async () => {

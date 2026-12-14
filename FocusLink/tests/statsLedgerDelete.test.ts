@@ -72,4 +72,11 @@ describe('统计页第三栏删除记录（FL-STATS-LEDGER-DELETE）', () => {
     expect(ipc).toContain("ipcMain.handle('sessions:delete'");
     expect(ipc, '进行中的会话必须由主进程拒绝删除').toContain('当前专注仍在进行中');
   });
+
+  it('片段行使用独立的单段删除入口，确认时按实际起止展示整段', () => {
+    expect(ledgerCode).toContain('删除片段');
+    expect(ledgerCode).toContain('window.focuslink.segments.delete(');
+    expect(ledgerCode).toContain('formatMinutes(deleteTarget.segment.activeElapsedMs)');
+    expect(read('electron', 'preload.ts')).toContain("ipcRenderer.invoke('segments:delete'");
+  });
 });

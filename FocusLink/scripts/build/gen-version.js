@@ -59,7 +59,12 @@ export const APP_COMMIT = ${quoteTs(commit)};
 export const APP_BUILD_TIME = ${quoteTs(buildTime)};
 `;
 
-const outPath = path.join(root, 'shared', 'version.generated.ts');
+// A read-only checkout can emit its own build metadata into writable staging.
+const outputFlag = process.argv.indexOf('--output');
+const outPath =
+  outputFlag < 0
+    ? path.join(root, 'shared', 'version.generated.ts')
+    : path.resolve(process.argv[outputFlag + 1]);
 fs.writeFileSync(outPath, content, 'utf8');
 console.log(
   `[gen-version] version=${APP_VERSION} commit=${commit} buildTime=${buildTime} -> ${outPath}`,

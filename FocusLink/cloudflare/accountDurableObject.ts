@@ -106,6 +106,37 @@ import {
   type FocusProjectionMetadata,
 } from '../shared/sync/focusMcpProjection';
 import {
+  HOST_CLIENT_ACKS_PATH,
+  HOST_CLIENT_COMMANDS_PATH,
+  HOST_CLIENT_MAX_COMMAND_BODY_BYTES,
+  HOST_CLIENT_MAX_SNAPSHOT_BODY_BYTES,
+  HOST_CLIENT_PROTOCOL_VERSION,
+  HOST_CLIENT_SNAPSHOT_PATH,
+  decideHostCommandAppend,
+  decideHostSnapshotPublish,
+  decodeHostClientCursor,
+  encodeHostClientCursor,
+  fingerprintHostClientCommand,
+  fingerprintHostSnapshot,
+  parseHostClientAckRequest,
+  parseHostClientCommandAppendRequest,
+  parseHostClientPullLimit,
+  parseHostSnapshotPublishRequest,
+  resolveHostAckCursor,
+  type HostClientAckRequest,
+  type HostClientAckResponse,
+  type HostClientCommandAppendRequest,
+  type HostClientCommandAppendResponse,
+  type HostClientCommandPullResponse,
+  type HostClientCommandRecord,
+  type HostSnapshotOrderState,
+  type HostSnapshotPayload,
+  type HostSnapshotPublishRequest,
+  type HostSnapshotPublishResponse,
+  type HostSnapshotRecord,
+  type HostSnapshotResponse,
+} from '../shared/sync/hostClientProtocol';
+import {
   FOCUSLINK_AUTHORITY_OBSERVATION_MEDIA_TYPE,
   FOCUSLINK_AUTHORITY_OBSERVATION_PATH,
   buildFocusLinkAuthorityObservation,
@@ -237,6 +268,29 @@ interface StoredLiveOperationRow extends Record<string, SqlStorageValue> {
   ack_json: string;
 }
 
+interface HostMailboxRow extends Record<string, SqlStorageValue> {
+  host_device_id: string | null;
+  snapshot_seq: number | null;
+  snapshot_fingerprint: string | null;
+  snapshot_json: string | null;
+  snapshot_published_at: number | null;
+  snapshot_received_at: number | null;
+  next_command_seq: number;
+  ack_cursor: number;
+}
+
+interface HostCommandRow extends Record<string, SqlStorageValue> {
+  command_seq: number;
+  op_id: string;
+  fingerprint: string;
+  client_device_id: string;
+  kind: string;
+  payload_json: string;
+  issued_at: number;
+  appended_at: number;
+  acked_at: number | null;
+}
+
 interface StoredLiveSession {
   id: string;
   title: string | null;
@@ -365,6 +419,9 @@ export class FocusLinkAccount extends DurableObject<WorkerEnv> {
     this.sql = ctx.storage.sql;
     this.initializeSchema();
     this.ensurePairOfferSchema();
+    // Additive and independent of the v2 schema fast path: existing accounts get
+    // the mailbox tables on their next wake without replaying the v2 migration.
+    this.ensureHostMailboxSchema();
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -710,6 +767,59 @@ export class FocusLinkAccount extends DurableObject<WorkerEnv> {
         assertV2DeviceBinding(identity, validation.request.deviceId);
         return json(this.commandLive(validation.request));
       }
+      // Host/client mailbox. Separate from every v2 route on purpose: a snapshot
+      // publish is an overwrite with a monotonic seq, not a revisioned mutation.
+      if (url.pathname === HOST_CLIENT_SNAPSHOT_PATH) {
+        if (request.method === 'POST') {
+          rejectUnexpectedQuery(url);
+          const body = await readJson(request, HOST_CLIENT_MAX_SNAPSHOT_BODY_BYTES);
+          const publish = parseHostSnapshotPublishRequest(body);
+          if (!publish) {
+            throw new ProtocolError(400, 'invalid_request', 'invalid host snapshot');
+          }
+          const identity = await this.authorizeV2(request, 'sync:write');
+          assertV2DeviceBinding(identity, publish.hostDeviceId);
+          return json(this.publishHostSnapshot(publish));
+        }
+        if (request.method === 'GET') {
+          await this.authorizeV2(request, 'sync:read');
+          rejectUnexpectedQuery(url);
+          return json(this.getHostSnapshot());
+        }
+        throw new ProtocolError(405, 'method_not_allowed', 'GET or POST required');
+      }
+      if (url.pathname === HOST_CLIENT_COMMANDS_PATH) {
+        if (request.method === 'POST') {
+          rejectUnexpectedQuery(url);
+          const body = await readJson(request, HOST_CLIENT_MAX_COMMAND_BODY_BYTES);
+          const append = parseHostClientCommandAppendRequest(body);
+          if (!append) {
+            throw new ProtocolError(400, 'invalid_request', 'invalid host client command');
+          }
+          const identity = await this.authorizeV2(request, 'sync:write');
+          assertV2DeviceBinding(identity, append.clientDeviceId);
+          return json(this.appendHostClientCommand(append, identity.deviceId));
+        }
+        if (request.method === 'GET') {
+          const identity = await this.authorizeV2(request, 'sync:read');
+          return json(this.pullHostClientCommands(url, identity.deviceId));
+        }
+        throw new ProtocolError(405, 'method_not_allowed', 'GET or POST required');
+      }
+      if (url.pathname === HOST_CLIENT_ACKS_PATH) {
+        if (request.method !== 'POST') {
+          throw new ProtocolError(405, 'method_not_allowed', 'POST required');
+        }
+        rejectUnexpectedQuery(url);
+        const body = await readJson(request, HOST_CLIENT_MAX_COMMAND_BODY_BYTES);
+        const ack = parseHostClientAckRequest(body);
+        if (!ack) {
+          throw new ProtocolError(400, 'invalid_request', 'invalid host client acknowledgement');
+        }
+        const identity = await this.authorizeV2(request, 'sync:write');
+        assertV2DeviceBinding(identity, ack.hostDeviceId);
+        return json(this.ackHostClientCommands(ack, identity.deviceId));
+      }
       throw new ProtocolError(404, 'not_found', 'route not found');
     } catch (error) {
       if (error instanceof ProtocolError) return errorJson(error.status, error.code, error.message);
@@ -962,6 +1072,42 @@ export class FocusLinkAccount extends DurableObject<WorkerEnv> {
       );
       CREATE INDEX IF NOT EXISTS idx_task_operations_created_at
         ON task_operations(created_at);
+    `);
+  }
+
+  /**
+   * Host/client mailbox storage. Additive to the v2 authority: old accounts get
+   * these tables on their next wake, and no v1/v2 route reads or writes them.
+   * The snapshot is one row because publishing is overwrite, not a change feed.
+   */
+  private ensureHostMailboxSchema(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS host_mailbox_state (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_device_id TEXT,
+        snapshot_seq INTEGER,
+        snapshot_fingerprint TEXT,
+        snapshot_json TEXT,
+        snapshot_published_at INTEGER,
+        snapshot_received_at INTEGER,
+        next_command_seq INTEGER NOT NULL DEFAULT 0,
+        ack_cursor INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS host_client_commands (
+        command_seq INTEGER PRIMARY KEY,
+        op_id TEXT NOT NULL UNIQUE,
+        fingerprint TEXT NOT NULL,
+        client_device_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        issued_at INTEGER NOT NULL,
+        appended_at INTEGER NOT NULL,
+        acked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_host_client_commands_pending
+        ON host_client_commands(acked_at, command_seq);
+      INSERT OR IGNORE INTO host_mailbox_state(singleton, next_command_seq, ack_cursor)
+        VALUES (1, 0, 0);
     `);
   }
 
@@ -3378,6 +3524,268 @@ export class FocusLinkAccount extends DurableObject<WorkerEnv> {
     });
   }
 
+  private hostMailbox(): HostMailboxRow {
+    return this.sql
+      .exec<HostMailboxRow>(
+        `SELECT host_device_id, snapshot_seq, snapshot_fingerprint, snapshot_json,
+                snapshot_published_at, snapshot_received_at, next_command_seq, ack_cursor
+         FROM host_mailbox_state WHERE singleton = 1`,
+      )
+      .one();
+  }
+
+  /**
+   * The first successful publish pins the host device. Later publishes, queue
+   * pulls and receipts must come from that same device, which makes "only the
+   * desktop may read the client queue" enforceable without a new role column.
+   */
+  private publishHostSnapshot(request: HostSnapshotPublishRequest): HostSnapshotPublishResponse {
+    const serverTime = Date.now();
+    const fingerprint = fingerprintHostSnapshot(request);
+    return this.ctx.storage.transactionSync<HostSnapshotPublishResponse>(() => {
+      const state = this.hostMailbox();
+      const current: HostSnapshotOrderState | null =
+        state.snapshot_seq === null
+          ? null
+          : {
+              hostDeviceId: state.host_device_id ?? request.hostDeviceId,
+              seq: state.snapshot_seq,
+              fingerprint: state.snapshot_fingerprint ?? '',
+            };
+      const decision = decideHostSnapshotPublish(current, request);
+      if (decision.action === 'reject') {
+        throw new ProtocolError(
+          decision.code === 'host_device_mismatch' ? 403 : 409,
+          decision.code,
+          'host snapshot publish rejected',
+        );
+      }
+      if (decision.action === 'duplicate') {
+        return {
+          protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+          status: 'duplicate',
+          seq: request.seq,
+          serverTime,
+        };
+      }
+      this.sql.exec(
+        `UPDATE host_mailbox_state
+         SET host_device_id = COALESCE(host_device_id, ?),
+             snapshot_seq = ?,
+             snapshot_fingerprint = ?,
+             snapshot_json = ?,
+             snapshot_published_at = ?,
+             snapshot_received_at = ?
+         WHERE singleton = 1`,
+        request.hostDeviceId,
+        request.seq,
+        fingerprint,
+        JSON.stringify(request.payload),
+        request.publishedAt,
+        serverTime,
+      );
+      return {
+        protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+        status: 'stored',
+        seq: request.seq,
+        serverTime,
+      };
+    });
+  }
+
+  private getHostSnapshot(): HostSnapshotResponse {
+    const state = this.hostMailbox();
+    const snapshot: HostSnapshotRecord | null =
+      state.snapshot_seq === null ||
+      state.snapshot_json === null ||
+      state.snapshot_published_at === null ||
+      state.host_device_id === null
+        ? null
+        : {
+            hostDeviceId: state.host_device_id,
+            seq: state.snapshot_seq,
+            publishedAt: state.snapshot_published_at,
+            payload: JSON.parse(state.snapshot_json) as HostSnapshotPayload,
+          };
+    return {
+      protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+      snapshot,
+      serverTime: Date.now(),
+    };
+  }
+
+  /** Pull and receipt are host-only. A client device learns nothing from a 403 body. */
+  private pinnedHostMailbox(callerDeviceId: string): HostMailboxRow {
+    const state = this.hostMailbox();
+    if (state.host_device_id === null) {
+      throw new ProtocolError(409, 'host_not_claimed', 'host mailbox has no pinned host yet');
+    }
+    if (state.host_device_id !== callerDeviceId) {
+      throw new ProtocolError(
+        403,
+        'host_device_mismatch',
+        'only the pinned host may use this mailbox operation',
+      );
+    }
+    return state;
+  }
+
+  private appendHostClientCommand(
+    request: HostClientCommandAppendRequest,
+    callerDeviceId: string,
+  ): HostClientCommandAppendResponse {
+    const serverTime = Date.now();
+    const fingerprint = fingerprintHostClientCommand(request);
+    return this.ctx.storage.transactionSync<HostClientCommandAppendResponse>(() => {
+      const state = this.hostMailbox();
+      if (state.host_device_id !== null && state.host_device_id === callerDeviceId) {
+        throw new ProtocolError(
+          403,
+          'host_cannot_append_client_command',
+          'the pinned host cannot append client commands',
+        );
+      }
+      const existing = this.sql
+        .exec<HostCommandRow>('SELECT * FROM host_client_commands WHERE op_id = ?', request.opId)
+        .toArray()[0];
+      const decision = decideHostCommandAppend(existing?.fingerprint ?? null, fingerprint);
+      if (decision === 'op_conflict') {
+        throw new ProtocolError(
+          409,
+          'host_command_op_reused',
+          'opId is already bound to a different command',
+        );
+      }
+      if (decision === 'duplicate' && existing) {
+        return {
+          protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+          status: 'duplicate',
+          opId: request.opId,
+          commandSeq: existing.command_seq,
+          cursor: encodeHostClientCursor(existing.command_seq),
+          serverTime,
+        };
+      }
+      const commandSeq = state.next_command_seq + 1;
+      this.sql.exec(
+        'UPDATE host_mailbox_state SET next_command_seq = ? WHERE singleton = 1',
+        commandSeq,
+      );
+      this.sql.exec(
+        `INSERT INTO host_client_commands(
+           command_seq, op_id, fingerprint, client_device_id, kind, payload_json,
+           issued_at, appended_at, acked_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        commandSeq,
+        request.opId,
+        fingerprint,
+        request.clientDeviceId,
+        request.kind,
+        JSON.stringify(request.payload),
+        request.issuedAt,
+        serverTime,
+      );
+      return {
+        protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+        status: 'appended',
+        opId: request.opId,
+        commandSeq,
+        cursor: encodeHostClientCursor(commandSeq),
+        serverTime,
+      };
+    });
+  }
+
+  private pullHostClientCommands(url: URL, callerDeviceId: string): HostClientCommandPullResponse {
+    rejectUnexpectedQuery(url, new Set(['after', 'limit']));
+    const state = this.pinnedHostMailbox(callerDeviceId);
+    const after = decodeHostClientCursor(url.searchParams.get('after'), state.next_command_seq);
+    if (after === null) {
+      throw new ProtocolError(409, 'invalid_cursor', 'host client cursor is invalid');
+    }
+    const limit = parseHostClientPullLimit(url.searchParams.get('limit'));
+    if (limit === null) {
+      throw new ProtocolError(400, 'invalid_query', 'pull limit is invalid');
+    }
+    const rows = this.sql
+      .exec<HostCommandRow>(
+        `SELECT * FROM host_client_commands
+         WHERE acked_at IS NULL AND command_seq > ?
+         ORDER BY command_seq ASC
+         LIMIT ?`,
+        after,
+        limit + 1,
+      )
+      .toArray();
+    const hasMore = rows.length > limit;
+    const commands = rows.slice(0, limit).map(toHostClientCommandRecord);
+    const nextSequence = commands.length > 0 ? commands[commands.length - 1].commandSeq : after;
+    return {
+      protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+      commands,
+      nextCursor: encodeHostClientCursor(nextSequence),
+      hasMore,
+      serverTime: Date.now(),
+    };
+  }
+
+  private ackHostClientCommands(
+    request: HostClientAckRequest,
+    callerDeviceId: string,
+  ): HostClientAckResponse {
+    const serverTime = Date.now();
+    return this.ctx.storage.transactionSync<HostClientAckResponse>(() => {
+      const state = this.pinnedHostMailbox(callerDeviceId);
+      const decision = resolveHostAckCursor(
+        state.ack_cursor,
+        request.cursor,
+        state.next_command_seq,
+      );
+      if (decision.status === 'invalid_cursor') {
+        throw new ProtocolError(
+          409,
+          'invalid_cursor',
+          'host client acknowledgement cursor is invalid',
+        );
+      }
+      if (decision.status === 'duplicate') {
+        return {
+          protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+          status: 'duplicate',
+          acknowledged: 0,
+          cursor: encodeHostClientCursor(state.ack_cursor),
+          serverTime,
+        };
+      }
+      const acknowledged = this.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM host_client_commands
+           WHERE acked_at IS NULL AND command_seq > ? AND command_seq <= ?`,
+          state.ack_cursor,
+          decision.acknowledgedThrough,
+        )
+        .one().count;
+      this.sql.exec(
+        `UPDATE host_client_commands SET acked_at = ?
+         WHERE acked_at IS NULL AND command_seq > ? AND command_seq <= ?`,
+        serverTime,
+        state.ack_cursor,
+        decision.acknowledgedThrough,
+      );
+      this.sql.exec(
+        'UPDATE host_mailbox_state SET ack_cursor = ? WHERE singleton = 1',
+        decision.acknowledgedThrough,
+      );
+      return {
+        protocolVersion: HOST_CLIENT_PROTOCOL_VERSION,
+        status: 'advanced',
+        acknowledged,
+        cursor: encodeHostClientCursor(decision.acknowledgedThrough),
+        serverTime,
+      };
+    });
+  }
+
   private getLiveSnapshot(): LiveFocusSnapshotResponse {
     const live = this.readLive();
     const serverTime = Math.max(Date.now(), live.session?.updatedAt ?? 0);
@@ -4574,6 +4982,18 @@ function rejectedMutationAck(
     status: 'rejected',
     revision,
     errorCode,
+  };
+}
+
+function toHostClientCommandRecord(row: HostCommandRow): HostClientCommandRecord {
+  return {
+    commandSeq: row.command_seq,
+    opId: row.op_id,
+    clientDeviceId: row.client_device_id,
+    kind: row.kind,
+    payload: JSON.parse(row.payload_json) as HostClientCommandRecord['payload'],
+    issuedAt: row.issued_at,
+    appendedAt: row.appended_at,
   };
 }
 

@@ -29,13 +29,18 @@ function hasDeclaration(selectorPart: string, property: string, valuePart: strin
 }
 
 describe('mobile dashboard range contract', () => {
-  it('keeps the default range at 7 days and exposes pressed state on every chip', () => {
-    expect(dashboardSourceFlat).toContain("useState<DashboardRangeChoice>('7d')");
+  it('defaults to today and exposes pressed state on the scroll and pinned ranges', () => {
+    expect(dashboardSourceFlat).toContain('useState<DashboardRangeChoice>(initialRange)');
+    expect(dashboardSourceFlat).toContain("initialRange = 'today'");
     expect(dashboardSourceFlat).toContain(
       '<div className="dashboard-tabs" role="group" aria-label="统计范围">',
     );
+    expect(dashboardSourceFlat).toContain(
+      '<div className="dashboard-range-pinned" role="group" aria-label="单日范围">',
+    );
     expect(dashboardSourceFlat).toContain('aria-pressed={range === option.value}');
     expect(dashboardSourceFlat).toContain("aria-pressed={range === 'custom'}");
+    expect(dashboardSourceFlat).toContain('aria-haspopup="dialog"');
   });
 
   it('keeps the range bar as the only sticky element and does not select a day from the trend', () => {
@@ -91,6 +96,33 @@ describe('mobile dashboard timeline contract', () => {
   it('derives the timeline title from the record and falls back to 自由专注', () => {
     expect(dashboardSourceFlat).toContain('function sessionTaskTitle');
     expect(dashboardSourceFlat).toContain("if (!hasLinkedTask) return '自由专注';");
+  });
+});
+
+describe('mobile dashboard lens interaction contract', () => {
+  const dashboardCss = readProjectFile('src', 'mobile', 'dashboard-v2.css');
+
+  it('switches only the middle pane and remembers scroll offset per lens', () => {
+    expect(dashboardSourceFlat).toContain(
+      'const [lens, setLens] = useState<MobileDashboardLensView>',
+    );
+    expect(dashboardSourceFlat).toContain('lensScrollTops.current[lens] = body.scrollTop');
+    expect(dashboardSourceFlat).toContain('body.scrollTop = lensScrollTops.current[lens] ?? 0');
+    expect(dashboardSourceFlat).toContain('className="dashboard-lens-body"');
+    expect(dashboardSourceFlat).toContain('key={lens}');
+    expect(dashboardSourceFlat).toContain('aria-pressed={lens === option.value}');
+    expect(dashboardCss).toContain('height: 320px');
+    expect(dashboardCss).toContain('overflow-y: auto');
+  });
+
+  it('fades the entering lens for 120ms with opacity only', () => {
+    expect(dashboardCss).toContain('@keyframes dashboard-lens-fade-in');
+    expect(dashboardCss).toContain('animation: dashboard-lens-fade-in 120ms ease-out');
+    const fadeKeyframes = dashboardCss.slice(
+      dashboardCss.indexOf('@keyframes dashboard-lens-fade-in'),
+    );
+    expect(fadeKeyframes.slice(0, 240)).toContain('opacity: 0');
+    expect(fadeKeyframes.slice(0, 240)).toContain('opacity: 1');
   });
 });
 

@@ -590,6 +590,102 @@ export function recordRemoteV2History(
     );
 }
 
+export interface LocalPriorityConflictConvergence {
+  resolvedConflicts: number;
+  supersededOperations: number;
+}
+
+/**
+ * Default conflict policy: the local projection wins.
+ *
+ * A local conflict row never applies the remote payload over the user's local
+ * ledger. Resolving it therefore means "keep local, stop treating the entity as
+ * blocked" — not "copy remote over local". Every transition writes an audit row
+ * in the same SQLite transaction, and terminal outbox attempts that can never
+ * succeed under the old base are superseded with their own audit row instead of
+ * being counted forever by readDesktopV2Status().
+ *
+ * The whole pass is one transaction: any failure rolls back both the resolved
+ * status and every audit row.
+ */
+export function convergeOpenV2ConflictsLocally(
+  connectionScope: string,
+  now = Date.now(),
+): LocalPriorityConflictConvergence {
+  const db = getDb();
+  return db.transaction(() => {
+    const conflicts = db
+      .prepare(
+        `SELECT conflict_id, entity_type, entity_id FROM sync_v2_conflicts
+         WHERE connection_scope = ? AND status = 'open'`,
+      )
+      .all(connectionScope) as Array<{
+      conflict_id: string;
+      entity_type: string;
+      entity_id: string;
+    }>;
+    const resolve = db.prepare(
+      `UPDATE sync_v2_conflicts
+       SET status = 'resolved', resolution_op_id = ?, resolved_at = ?
+       WHERE connection_scope = ? AND conflict_id = ? AND status = 'open'`,
+    );
+    const history = db.prepare(
+      `INSERT OR REPLACE INTO sync_v2_operation_history (
+       connection_scope, op_id, entity_type, entity_id, status, revision,
+       error_code, completed_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+    );
+    let resolvedConflicts = 0;
+    for (const conflict of conflicts) {
+      const resolutionOpId = `local-priority:${conflict.conflict_id}`;
+      resolvedConflicts += resolve.run(
+        resolutionOpId,
+        now,
+        connectionScope,
+        conflict.conflict_id,
+      ).changes;
+      history.run(
+        connectionScope,
+        resolutionOpId,
+        conflict.entity_type,
+        conflict.entity_id,
+        'resolved',
+        'local_priority_convergence',
+        now,
+      );
+    }
+
+    const superseded = db
+      .prepare(
+        `SELECT op_id, entity_type, entity_id FROM sync_v2_outbox
+         WHERE connection_scope = ? AND state = 'conflict'`,
+      )
+      .all(connectionScope) as Array<{
+      op_id: string;
+      entity_type: string;
+      entity_id: string;
+    }>;
+    const remove = db.prepare(
+      `DELETE FROM sync_v2_outbox
+       WHERE connection_scope = ? AND op_id = ? AND state = 'conflict'`,
+    );
+    let supersededOperations = 0;
+    for (const row of superseded) {
+      history.run(
+        connectionScope,
+        `local-priority-outbox:${row.op_id}`,
+        row.entity_type,
+        row.entity_id,
+        'locally-superseded',
+        'local_priority_convergence',
+        now,
+      );
+      supersededOperations += remove.run(connectionScope, row.op_id).changes;
+    }
+    return { resolvedConflicts, supersededOperations };
+  })();
+}
+
 export function readDesktopV2Status(connectionScope: string): DesktopV2Status {
   const db = getDb();
   const states = db

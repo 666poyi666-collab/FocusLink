@@ -13,6 +13,18 @@ const PROJECT_TEMP_NAME =
 const EXTERNAL_TEMP_NAME = /^focuslink[-_]/i;
 const GENERATED_FILE_NAME = /^(?:\.tmp-|.*-result\.json$)/i;
 
+function assertNotLink(target, stat) {
+  if (stat.isSymbolicLink()) throw new Error(`refusing to clean symbolic link: ${target}`);
+  if (process.platform !== 'win32') return;
+
+  // Some Windows junctions return target metadata from lstat. Compare the
+  // native final path with the entry beneath its independently resolved parent.
+  const expected = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
+  if (fs.realpathSync.native(target).toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`refusing to clean symbolic link or junction: ${target}`);
+  }
+}
+
 /** Return metadata only for an existing direct child of an explicitly approved root. */
 export function assertSafeDirectChild(target, allowedRoot) {
   const root = path.resolve(allowedRoot);
@@ -22,13 +34,13 @@ export function assertSafeDirectChild(target, allowedRoot) {
   }
   const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
   if (!stat) return null;
-  if (stat.isSymbolicLink()) throw new Error(`refusing to clean symbolic link: ${candidate}`);
+  assertNotLink(candidate, stat);
   return stat;
 }
 
 async function inspectTree(target) {
   const stat = await fsp.lstat(target);
-  if (stat.isSymbolicLink()) throw new Error(`refusing to traverse symbolic link: ${target}`);
+  assertNotLink(target, stat);
   if (!stat.isDirectory()) return { files: 1, directories: 0, bytes: stat.size };
 
   let files = 0;
@@ -54,7 +66,7 @@ async function makeWritable(target) {
     if (error?.code === 'ENOENT') return;
     throw error;
   }
-  if (stat.isSymbolicLink()) return;
+  assertNotLink(target, stat);
   try {
     await fsp.chmod(target, stat.isDirectory() ? 0o700 : 0o600);
   } catch (error) {

@@ -36,6 +36,13 @@ import {
 import { noteRecordMutated } from '../automation/recordVersioning.js';
 import { transition, getToggleEvent } from './stateMachine.js';
 import { FINISHED_PRESENTATION_HOLD_MS } from '@shared/focus/bandMath';
+import {
+  DEFAULT_IDLE_AUTO_PAUSE_SECONDS,
+  FocusSegmentTooLongError,
+  IDLE_CHECK_INTERVAL_MS,
+  IDLE_PAUSE_REASON,
+  normalizeIdleAutoPauseSeconds,
+} from '@shared/focus/focusTimeLimits';
 import type {
   TimerState,
   TimerSnapshot,
@@ -55,6 +62,16 @@ const META_LAST_SEGMENT = 'timer.lastSegmentId';
 
 export type SnapshotListener = (snapshot: TimerSnapshot) => void;
 
+export interface TimerManagerOptions {
+  /** 空闲自动暂停阈值（秒）；缺省用共享常量 10 分钟。 */
+  idleAutoPauseSeconds?: number;
+  /**
+   * 读取系统空闲秒数。Electron 主进程注入 powerMonitor.getSystemIdleTime；
+   * 纯 Node 测试不注入时返回 0，让空闲保护永远不误触。
+   */
+  getIdleSeconds?: () => number;
+}
+
 export class TimerManager {
   private state: TimerState = 'idle';
   private session: FocusSession | null = null;
@@ -72,10 +89,25 @@ export class TimerManager {
   private lastTick = 0;
   private tickTimer: NodeJS.Timeout | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
+  private idleCheckTimer: NodeJS.Timeout | null = null;
   private resetTimeout: NodeJS.Timeout | null = null;
   private listeners = new Set<SnapshotListener>();
+  private idleAutoPauseSeconds = DEFAULT_IDLE_AUTO_PAUSE_SECONDS;
+  private readonly getIdleSeconds: () => number;
 
-  constructor() {}
+  constructor(options: TimerManagerOptions = {}) {
+    this.idleAutoPauseSeconds = normalizeIdleAutoPauseSeconds(options.idleAutoPauseSeconds);
+    this.getIdleSeconds = options.getIdleSeconds ?? (() => 0);
+  }
+
+  /** 设置页改阈值后立即生效；运行中的下一次检查就用新值。 */
+  setIdleAutoPauseSeconds(value: number): void {
+    this.idleAutoPauseSeconds = normalizeIdleAutoPauseSeconds(value);
+  }
+
+  getIdleAutoPauseSeconds(): number {
+    return this.idleAutoPauseSeconds;
+  }
 
   setSegmentBehavior(_b: 'new-segment' | 'continue-segment'): void {
     // ????????? resume ???? segment????????????
@@ -134,14 +166,68 @@ export class TimerManager {
       this.pauseElapsedMs = active.pauseElapsedMs;
       const now = Date.now();
       const delta = Math.max(0, now - lastTick);
-      this.activeElapsedMs += delta;
-      this.lastTick = now;
-      this.state = 'running';
-      logger.info('timer', 'recovered as running, recalculated', {
-        sessionId: active.id,
-        deltaMs: delta,
-      });
-      this.startTick();
+      const thresholdMs = this.idleAutoPauseSeconds * 1000;
+      if (delta > thresholdMs) {
+        // 睡眠/关机或进程被杀后重启：断档超过空闲阈值就不是专注。
+        // 只补记阈值以内的部分（用户离开前的最后一段仍算专注），剩余时间转成空闲暂停，
+        // 绝不能让 "now - lastTick" 整段进入 activeElapsedMs。
+        const idleStartedAt = lastTick + thresholdMs;
+        this.activeElapsedMs += thresholdMs;
+        this.lastTick = now;
+        this.state = 'paused';
+        let segmentPersisted = true;
+        try {
+          this.closeSegment(idleStartedAt);
+        } catch (error) {
+          segmentPersisted = false;
+          logger.error('timer', 'recovery segment write rejected by duration guard', {
+            sessionId: active.id,
+            segmentId: lastSegment.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (this.session && this.currentSegment) {
+          const pause: PauseEvent = {
+            id: crypto.randomUUID(),
+            sessionId: this.session.id,
+            segmentId: this.currentSegment.id,
+            pauseStartedAt: idleStartedAt,
+            pauseEndedAt: null,
+            durationMs: 0,
+            reason: IDLE_PAUSE_REASON,
+            createdAt: now,
+            updatedAt: now,
+          };
+          insertPause(pause);
+          this.currentPause = pause;
+        }
+        if (segmentPersisted) {
+          try {
+            this.persistSnapshot();
+          } catch (error) {
+            logger.error('timer', 'recovery snapshot write failed', {
+              sessionId: active.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        logger.warn('timer', 'recovered after idle gap; capped focus and paused', {
+          sessionId: active.id,
+          gapMs: delta,
+          countedMs: thresholdMs,
+          idleStartedAt,
+          thresholdSeconds: this.idleAutoPauseSeconds,
+        });
+      } else {
+        this.activeElapsedMs += delta;
+        this.lastTick = now;
+        this.state = 'running';
+        logger.info('timer', 'recovered as running, recalculated', {
+          sessionId: active.id,
+          deltaMs: delta,
+        });
+        this.startTick();
+      }
     } else {
       // 未知状态，保守处理为 finished
       logger.warn('timer', 'unclear recovery state, finishing session', { sessionId: active.id });
@@ -423,24 +509,42 @@ export class TimerManager {
   }
 
   pause(): TimerSnapshot {
+    if (this.state !== 'running') {
+      const result = transition(this.state, 'PAUSE');
+      logger.warn('timer', result.reason ?? 'pause failed');
+      return this.getSnapshot();
+    }
+    const now = Date.now();
+    const gapStart = this.settleActive(now);
+    if (gapStart > 0) return this.enterIdlePause(now, gapStart, 'wall-clock-gap');
+    return this.createPause(now, now, null, 'manual');
+  }
+
+  /**
+   * 统一暂停入口：关闭当前片段、写 pause 事件、持久化。
+   * pauseStartedAt 可能早于 now（断档时暂停从断档起点算），调用方必须先结算 active。
+   */
+  private createPause(
+    now: number,
+    pauseStartedAt: number,
+    reason: string | null,
+    origin: 'manual' | 'idle',
+  ): TimerSnapshot {
     const result = transition(this.state, 'PAUSE');
     if (!result.ok) {
       logger.warn('timer', result.reason ?? 'pause failed');
       return this.getSnapshot();
     }
-    const now = Date.now();
-    // 结算 active 增量
-    this.settleActive(now);
-    // 创建暂停事件
+    this.closeSegment(pauseStartedAt);
     if (this.session && this.currentSegment) {
       const pause: PauseEvent = {
         id: crypto.randomUUID(),
         sessionId: this.session.id,
         segmentId: this.currentSegment.id,
-        pauseStartedAt: now,
+        pauseStartedAt,
         pauseEndedAt: null,
         durationMs: 0,
-        reason: null,
+        reason,
         createdAt: now,
         updatedAt: now,
       };
@@ -449,11 +553,35 @@ export class TimerManager {
     }
     this.state = 'paused';
     // PAUSE 是持久化边界：5 秒周期到达前退出也不能丢失刚结算的专注时长。
-    this.persistSnapshot();
+    try {
+      this.persistSnapshot();
+    } catch (error) {
+      this.stopTick();
+      this.emit();
+      throw error;
+    }
     this.stopTick();
-    logger.info('timer', 'paused', { activeMs: this.activeElapsedMs });
+    logger.info('timer', origin === 'idle' ? 'idle pause entered' : 'paused', {
+      activeMs: this.activeElapsedMs,
+      pauseStartedAt,
+      reason,
+    });
     this.emit();
     return this.getSnapshot();
+  }
+
+  /** 空闲/断档自动暂停：reason 用共享标识，统计据此与手动暂停区分。 */
+  private enterIdlePause(now: number, pauseStartedAt: number, source: string): TimerSnapshot {
+    const snapshot = this.createPause(now, pauseStartedAt, IDLE_PAUSE_REASON, 'idle');
+    logger.warn('timer', 'idle auto-pause', {
+      source,
+      sessionId: this.session?.id,
+      segmentId: this.currentSegment?.id,
+      pauseStartedAt,
+      idleMs: Math.max(0, now - pauseStartedAt),
+      thresholdSeconds: this.idleAutoPauseSeconds,
+    });
+    return snapshot;
   }
 
   resume(): TimerSnapshot {
@@ -517,7 +645,13 @@ export class TimerManager {
     }
     const now = Date.now();
     if (fromState === 'running') {
-      this.settleActive(now);
+      const gapStart = this.settleActive(now);
+      if (gapStart > 0) {
+        // 断档超过阈值：先把剩余时间记成空闲暂停，再按暂停路径结束会话，
+        // 保证 active + pause = wall，而不是把睡眠/关机时间吞进专注。
+        this.enterIdlePause(now, gapStart, 'wall-clock-gap');
+        return this.stop();
+      }
     }
     // 关闭可能存在的暂停
     if (this.currentPause && this.session) {
@@ -831,7 +965,9 @@ export class TimerManager {
   }
 
   private closeSegment(now: number): void {
-    if (!this.currentSegment) return;
+    // PAUSE 现在也会关片段；resume 再调一次时必须幂等，不能把结束时间改到恢复时刻，
+    // 否则一段 45 分钟专注加 10 小时暂停会被哨兵看成一个 10 小时的片段。
+    if (!this.currentSegment || this.currentSegment.endedAt !== null) return;
     this.currentSegment.endedAt = now;
     // segment 独立时长 = 累计 activeElapsedMs - 该 segment 开始时的基准
     // 这样新 segment 从 0 开始，旧 segment 保留自己的真实时长
@@ -843,18 +979,49 @@ export class TimerManager {
     updateSegment(this.currentSegment);
   }
 
-  /** 把自 lastTick 到 now 的活跃时间计入 activeElapsedMs */
-  private settleActive(now: number): void {
-    if (this.state !== 'running' || this.lastTick === 0) return;
+  /**
+   * 把自 lastTick 到 now 的活跃时间计入 activeElapsedMs。
+   * 返回 0 表示正常结算；返回非 0 表示这次跨过了空闲阈值，值是“断档起点”
+   * （lastTick + 阈值）。此时只补记阈值以内，剩余时间由调用方转成空闲暂停。
+   */
+  private settleActive(now: number): number {
+    if (this.state !== 'running' || this.lastTick === 0) return 0;
     const delta = Math.max(0, now - this.lastTick);
+    const thresholdMs = this.idleAutoPauseSeconds * 1000;
+    if (delta > thresholdMs) {
+      const gapStart = this.lastTick + thresholdMs;
+      this.activeElapsedMs += thresholdMs;
+      this.lastTick = now;
+      return gapStart;
+    }
     this.activeElapsedMs += delta;
     this.lastTick = now;
+    return 0;
   }
 
   private startTick(): void {
     this.stopTick();
-    this.tickTimer = setInterval(() => this.tick(), TICK_INTERVAL_MS);
-    this.persistTimer = setInterval(() => this.persistSnapshot(), PERSIST_INTERVAL_MS);
+    this.tickTimer = setInterval(() => {
+      try {
+        this.tick();
+      } catch (error) {
+        this.handleBackgroundWriteError(error);
+      }
+    }, TICK_INTERVAL_MS);
+    this.persistTimer = setInterval(() => {
+      try {
+        this.persistSnapshot();
+      } catch (error) {
+        this.handleBackgroundWriteError(error);
+      }
+    }, PERSIST_INTERVAL_MS);
+    this.idleCheckTimer = setInterval(() => {
+      try {
+        this.checkIdle();
+      } catch (error) {
+        this.handleBackgroundWriteError(error);
+      }
+    }, IDLE_CHECK_INTERVAL_MS);
   }
 
   private stopTick(): void {
@@ -866,12 +1033,54 @@ export class TimerManager {
       clearInterval(this.persistTimer);
       this.persistTimer = null;
     }
+    if (this.idleCheckTimer) {
+      clearInterval(this.idleCheckTimer);
+      this.idleCheckTimer = null;
+    }
+  }
+
+  /**
+   * 读取系统空闲时长，达到阈值立即暂停。主进程每 5 秒调用一次。
+   * 同时兜住“睡眠后第一个 tick”：那种断档不一定还读得到空闲秒数，按墙钟直接判。
+   */
+  checkIdle(now: number = Date.now()): boolean {
+    if (this.state !== 'running') return false;
+    const gapStart = this.settleActive(now);
+    if (gapStart > 0) {
+      this.enterIdlePause(now, gapStart, 'wall-clock-gap');
+      return true;
+    }
+    const idleSeconds = this.readSystemIdleSeconds();
+    if (idleSeconds < this.idleAutoPauseSeconds) return false;
+    logger.info('timer', 'system idle threshold reached', {
+      idleSeconds,
+      thresholdSeconds: this.idleAutoPauseSeconds,
+      sessionId: this.session?.id,
+    });
+    this.enterIdlePause(now, now, 'system-idle');
+    return true;
+  }
+
+  private readSystemIdleSeconds(): number {
+    try {
+      const value = Number(this.getIdleSeconds());
+      return Number.isFinite(value) ? Math.max(0, value) : 0;
+    } catch (error) {
+      logger.warn('timer', 'idle probe failed; keeping timer running', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 0;
+    }
   }
 
   private tick(): void {
     if (this.state !== 'running') return;
     const now = Date.now();
-    this.settleActive(now);
+    const gapStart = this.settleActive(now);
+    if (gapStart > 0) {
+      this.enterIdlePause(now, gapStart, 'wall-clock-gap');
+      return;
+    }
     this.emit();
   }
 
@@ -879,7 +1088,11 @@ export class TimerManager {
   private persistSnapshot(): void {
     if (this.state !== 'running' && this.state !== 'paused') return;
     const now = Date.now();
-    this.settleActive(now);
+    const gapStart = this.settleActive(now);
+    if (gapStart > 0) {
+      this.enterIdlePause(now, gapStart, 'wall-clock-gap');
+      return;
+    }
     if (this.currentSegment && this.session) {
       // segment 写入独立时长（差值），session 写入累计值
       this.currentSegment.activeElapsedMs = Math.max(
@@ -895,6 +1108,23 @@ export class TimerManager {
       updateSession(this.session);
     }
     this.persistMeta(now);
+  }
+
+  /**
+   * 后台定时器不能把数据库写入错误抛成未捕获异常：记录可读日志并停下周期任务，
+   * 让用户看到“超限被拒绝”，而不是整个主进程静默崩溃。
+   */
+  private handleBackgroundWriteError(error: unknown): void {
+    if (error instanceof FocusSegmentTooLongError) {
+      logger.error('timer', 'segment duration limit rejected a background write', {
+        sessionId: this.session?.id,
+        segmentId: this.currentSegment?.id,
+        error: error.message,
+      });
+    } else {
+      logger.error('timer', 'background timer write failed', error);
+    }
+    this.stopTick();
   }
 
   private persistMeta(now: number): void {

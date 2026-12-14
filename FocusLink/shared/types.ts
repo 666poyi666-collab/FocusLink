@@ -2,6 +2,7 @@
 // 严格模式，禁止 any 泛滥
 
 import { MINI_WINDOW_EXPANDED_SIZE } from './miniWindowLayout';
+import { DEFAULT_IDLE_AUTO_PAUSE_SECONDS } from './focus/focusTimeLimits';
 
 export type TimerState = 'idle' | 'running' | 'paused' | 'stopping' | 'finished';
 export type TimerEvent = 'START' | 'PAUSE' | 'RESUME' | 'STOP' | 'RESET' | 'LINK_TASK' | 'SYNC';
@@ -381,6 +382,11 @@ export interface AppSettings {
   fontProfile:
     'noto' | 'wenkai' | 'zhisong' | 'marker' | 'xihei' | 'smiley' | 'noto-serif' | 'kuaile';
   segmentBehavior: 'new-segment' | 'continue-segment';
+  /**
+   * 运行中系统空闲超过该秒数自动暂停（默认 10 分钟）。
+   * 取值由 shared/focus/focusTimeLimits 统一收敛，避免设置页与计时器各写一份阈值。
+   */
+  idleAutoPauseSeconds: number;
   syncMode: 'focus-record' | 'comment' | 'local-only';
   experimentalFocusEnabled: boolean;
   minimizeToTray: boolean;
@@ -527,6 +533,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   timerStyle: 'standard',
   fontProfile: 'wenkai',
   segmentBehavior: 'new-segment',
+  idleAutoPauseSeconds: DEFAULT_IDLE_AUTO_PAUSE_SECONDS,
   syncMode: 'local-only',
   experimentalFocusEnabled: false,
   minimizeToTray: true,

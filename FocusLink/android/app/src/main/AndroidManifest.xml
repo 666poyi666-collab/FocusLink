@@ -9,6 +9,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 扫码配对：WebView 的 getUserMedia 需要清单里声明 CAMERA，否则直接落到权限拒绝。
+         不是必填能力，所以 uses-feature 标 required=false。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Android 11+ package visibility: resolveActivity must see the system
          browser before openExternalUrl can launch the owner login page. -->

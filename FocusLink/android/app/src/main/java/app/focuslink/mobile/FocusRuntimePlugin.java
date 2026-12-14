@@ -398,6 +398,7 @@ public final class FocusRuntimePlugin extends Plugin {
     /** 有 root 时直接 appops 授权悬浮窗，省掉系统弹层；没有 root 才走设置页。 */
     private boolean grantOverlayViaRoot() {
         if (FocusDesktopOverlayController.canDraw(getContext())) return true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
         try {
             Process process = Runtime.getRuntime().exec(
                 new String[] {

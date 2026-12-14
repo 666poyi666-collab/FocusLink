@@ -81,6 +81,7 @@ export function detectSettingsChangedDomains(
   }
   if (
     prev.segmentBehavior !== next.segmentBehavior ||
+    prev.idleAutoPauseSeconds !== next.idleAutoPauseSeconds ||
     prev.syncMode !== next.syncMode ||
     prev.experimentalFocusEnabled !== next.experimentalFocusEnabled ||
     prev.minimizeToTray !== next.minimizeToTray ||

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { buildSessionAnalytics } from '@shared/sessionAnalytics';
 import type { FocusSegment, FocusSession, PauseEvent } from '@shared/types';
-import { HistoryInsights } from '../src/features/history/HistoryInsights';
+import { HistoryInsights, type StatsLens } from '../src/features/history/HistoryInsights';
 import { summarizeAnalyticsRange } from '../src/features/history/historyStats';
 
 describe('desktop history insights presentation', () => {
@@ -31,12 +31,27 @@ describe('desktop history insights presentation', () => {
       }),
     );
 
-    // 验证 5 大固定卡贴
+    /* v1.12.6 视角层：概览常驻，主区域一次只渲染一个视角。
+       同一份 analytics 分别按六个视角渲染，逐块验证内容还在。 */
+    const renderLens = (lens: StatsLens) =>
+      renderToStaticMarkup(
+        createElement(HistoryInsights, {
+          summary,
+          range: { start: selectedStart, end: selectedEnd },
+          analytics,
+          slideDirection: 0,
+          onSelectRange: () => undefined,
+          lens,
+        }),
+      );
+
+    // 概览常驻 + 默认时间轴视角；其它视角的卡贴不在同一份 markup 里。
     expect(markup).toContain('id="tileHero"');
-    expect(markup).toContain('id="tileRhythm"');
-    expect(markup).toContain('id="tileDonut"');
-    expect(markup).toContain('id="tileRanking"');
-    expect(markup).toContain('id="tileHeatmap"');
+    expect(markup).toContain('id="tileTimeline"');
+    expect(markup).toContain('id="spectrumBar"');
+    expect(markup).not.toContain('id="tileRhythm"');
+    expect(markup).not.toContain('id="tileDonut"');
+    expect(markup).not.toContain('id="tileHeatmap"');
 
     // 验证 卡贴一：全景仪表与胶囊
     expect(markup).not.toContain('hero-dial-svg');
@@ -45,24 +60,31 @@ describe('desktop history insights presentation', () => {
     expect(markup).toContain('关联任务');
     expect(markup).toContain('连续记录');
 
-    // 验证 卡贴二：24h精力节律与5大时段胶囊
-    expect(markup).toContain('按小时分布');
-    expect(markup).toContain('bars-row');
-    expect(markup).toContain('period-capsule-row');
-    expect(markup).toContain('上午');
-    expect(markup).toContain('下午');
+    // 验证 视角二：24h精力节律与5大时段胶囊
+    const hourly = renderLens('hourly');
+    expect(hourly).toContain('id="tileRhythm"');
+    expect(hourly).toContain('按小时分布');
+    expect(hourly).toContain('bars-row');
+    expect(hourly).toContain('period-capsule-row');
+    expect(hourly).toContain('上午');
+    expect(hourly).toContain('下午');
+    expect(hourly).not.toContain('id="tileTimeline"');
 
-    // 验证 卡贴三：分类占比
-    expect(markup).toContain('清单分类投入占比');
-    expect(markup).toContain('donut-svg-wrap');
+    // 验证 视角三：分类占比 + 重点任务排行榜
+    const tasksLens = renderLens('tasks');
+    expect(tasksLens).toContain('id="tileDonut"');
+    expect(tasksLens).toContain('清单分类投入占比');
+    expect(tasksLens).toContain('donut-svg-wrap');
+    expect(tasksLens).toContain('id="tileRanking"');
+    expect(tasksLens).toContain('重点任务专注排行');
+    expect(tasksLens).toContain('leaderboard-container');
 
-    // 验证 卡贴四：重点任务排行榜
-    expect(markup).toContain('重点任务专注排行');
-    expect(markup).toContain('leaderboard-container');
-
-    // 验证 卡贴五：心流热力矩阵
-    expect(markup).toContain('每日记录');
-    expect(markup).toContain('heatmap-strip-wrap');
+    // 验证 视角六：心流热力矩阵（30 天条 + 168 天矩阵）
+    const heatmap = renderLens('heatmap');
+    expect(heatmap).toContain('id="tileHeat30"');
+    expect(heatmap).toContain('id="tileHeatmap"');
+    expect(heatmap).toContain('每日记录');
+    expect(heatmap).toContain('heatmap-strip-wrap');
   });
 
   it('keeps a cross-midnight session visible and computes clipped focus time', () => {
@@ -126,8 +148,8 @@ describe('desktop history insights presentation', () => {
     expect(markup).toContain('跨午夜复习');
     expect(markup).toContain('专注时长');
     expect(markup).toContain('00:00–00:20');
-    expect(markup).toContain('清单分类投入占比');
-    expect(markup).toContain('按小时分布');
+    expect(markup).toContain('id="tileTimeline"');
+    expect(markup).toContain('暂停不叠加');
   });
 
   it('renders single-day focus session data with tasks and spectrum', () => {
@@ -226,7 +248,7 @@ describe('desktop history insights presentation', () => {
     );
 
     expect(markup).toContain('id="tileHero"');
-    expect(markup).toContain('id="tileRhythm"');
+    expect(markup).toContain('id="tileTimeline"');
     expect(analytics.dayLedgers[0].totals.gapMs).toBe(0);
   });
 
@@ -326,6 +348,7 @@ describe('desktop history insights presentation', () => {
         slideDirection: 1,
         onSelectRange: () => undefined,
         multiDayMode: true,
+        lens: 'hourly',
       }),
     );
 

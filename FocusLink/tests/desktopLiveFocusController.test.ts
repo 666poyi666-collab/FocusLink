@@ -652,8 +652,9 @@ describe('desktop live focus controller', () => {
     controller.reloadConfiguration();
     expect((controller as unknown as { liveMode: boolean }).liveMode).toBe(false);
     resolveInitial(liveResponse());
-    await flushMicrotasks();
-    expect((controller as unknown as { liveMode: boolean }).liveMode).toBe(true);
+    await vi.waitFor(() => {
+      expect((controller as unknown as { liveMode: boolean }).liveMode).toBe(true);
+    });
     const result = await controller.startWithTask('task-1', 'local', '数学');
 
     expect(result.state).toBe('running');
@@ -689,8 +690,9 @@ describe('desktop live focus controller', () => {
 
     controller.reloadConfiguration();
     resolveInitial(liveResponse('running'));
-    await flushMicrotasks();
-    expect((controller as unknown as { liveMode: boolean }).liveMode).toBe(true);
+    await vi.waitFor(() => {
+      expect((controller as unknown as { liveMode: boolean }).liveMode).toBe(true);
+    });
     expect(controller.getSnapshot().state).toBe('running');
 
     await vi.advanceTimersByTimeAsync(250);
@@ -755,10 +757,11 @@ describe('desktop live focus controller', () => {
     const controller = new FocusTimerController(local as never);
 
     controller.reloadConfiguration();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(controller.getSnapshot().state).toBe('running');
+    });
 
     const mapped = controller.getSnapshot();
-    expect(mapped.state).toBe('running');
     expect(mapped.segments[0]).toMatchObject({
       id: 'adopted-segment-1',
       activeElapsedMs: 4_000,

@@ -6,14 +6,26 @@ import {
   normalizeStoredDeviceSyncError,
 } from '../shared/sync/deviceSyncStatusCode';
 import type { DeviceSyncManagedDevice, DeviceSyncStatus } from '../shared/ipc/api';
+import type { DeviceSyncHealingStatus } from '../shared/sync/deviceSyncSelfHealing';
 import {
+  createDeviceSyncHealthObservation,
+  createPairingQrMatrix,
+  formatDeviceSyncCountdown,
+  observeDeviceSyncHealth,
   presentDeviceSyncError,
+  presentDeviceSyncHealth,
   presentDeviceSyncOverview,
+  presentLocalDevicePresence,
   presentManagedDeviceActivity,
+  presentManagedDeviceLastActive,
+  presentManagedDevicePlatform,
+  presentManagedDevicePresence,
   presentObservedTime,
   presentTomatodoQueue,
   presentTomatodoBridgeStatus,
+  recordDeviceSyncAttempt,
   SETTINGS_LEDGER_FRESH_AFTER_MS,
+  type DeviceSyncHealthObservation,
 } from '../src/features/settings/deviceSyncStatusPresentation';
 
 function statusFixture(overrides: Partial<DeviceSyncStatus> = {}): DeviceSyncStatus {
@@ -252,5 +264,321 @@ describe('desktop device-sync Settings presentation', () => {
     expect(settingsSource).toMatch(
       /const refreshDeviceSyncStatus[\s\S]*?lastError: 'sync_failed',[\s\S]*?\}\s*:\s*null/,
     );
+  });
+});
+
+describe('desktop cross-device workspace presentation', () => {
+  const NOW = 1_700_000_000_000;
+
+  function managedDevice(
+    overrides: Partial<DeviceSyncManagedDevice> = {},
+  ): DeviceSyncManagedDevice {
+    return {
+      deviceId: 'device-other',
+      devicePublicId: 'public-other',
+      displayName: '已配对手机',
+      platform: 'android',
+      deviceKind: 'phone',
+      appVersion: '1.12.7',
+      expiresAt: null,
+      revokedAt: null,
+      lastSeenAt: NOW - 60_000,
+      stale: false,
+      registeredAt: NOW - 86_400_000,
+      ...overrides,
+    };
+  }
+
+  function statusWithHealing(
+    healing: DeviceSyncHealingStatus | null,
+    overrides: Partial<DeviceSyncStatus> = {},
+  ): DeviceSyncStatus {
+    return { ...statusFixture(overrides), healing } as DeviceSyncStatus;
+  }
+
+  it('uses the main-process healing status for the retry countdown and attempt count', () => {
+    const health = presentDeviceSyncHealth(
+      statusWithHealing(
+        {
+          state: 'backoff',
+          attempt: 3,
+          nextRetryAt: NOW + 45_000,
+          lastErrorCode: 'network_error',
+          updatedAt: NOW - 1_000,
+        },
+        { lastError: 'network_error', lastSyncAt: NOW - 600_000 },
+      ),
+      createDeviceSyncHealthObservation(),
+      NOW,
+    );
+    expect(health.nextRetry).toMatchObject({ label: '下次重试', value: '00:45' });
+    expect(health.nextRetry.detail).toContain('45 秒后自动重试');
+    expect(health.retryCount).toMatchObject({ value: '3 次', tone: 'warning' });
+    expect(health.retryCount.detail).toContain('主进程');
+  });
+
+  it('pauses the countdown at needs-repair instead of promising a retry', () => {
+    const health = presentDeviceSyncHealth(
+      statusWithHealing(
+        {
+          state: 'needs-repair',
+          attempt: 2,
+          nextRetryAt: null,
+          lastErrorCode: 'credential_repair_required',
+          updatedAt: NOW,
+        },
+        { lastError: 'credential_repair_required' },
+      ),
+      null,
+      NOW,
+    );
+    expect(health.nextRetry).toMatchObject({ value: '需要重新配对', tone: 'warning' });
+    expect(health.nextRetry.detail).toContain('重新配对');
+    expect(health.retryCount.value).toBe('2 次');
+    expect(health.failure?.value).toBe('设备凭据需要重新配对');
+  });
+
+  it('ignores a malformed healing payload instead of trusting renderer JSON', () => {
+    const status = {
+      ...statusFixture(),
+      healing: { state: 'backoff' },
+    } as DeviceSyncStatus;
+    expect(presentDeviceSyncHealth(status, null, NOW).retryCount.value).toBe('0 次');
+  });
+
+  it('maps the post-repair credential failure separately from a rejected pairing code', () => {
+    expect(presentDeviceSyncError('credential_repair_required')).toMatchObject({
+      kind: 'credential-repair',
+      tone: 'danger',
+      title: '设备凭据需要重新配对',
+    });
+    expect(presentDeviceSyncError('credential_repair_required')?.detail).toContain(
+      '用手机重新扫码',
+    );
+  });
+
+  it('only calls the local device online when the live link is confirmed', () => {
+    expect(presentLocalDevicePresence(statusFixture())).toMatchObject({
+      state: 'online',
+      label: '在线',
+    });
+    expect(presentLocalDevicePresence(statusFixture({ liveConnected: false }))).toMatchObject({
+      state: 'offline',
+      label: '离线',
+    });
+    expect(presentLocalDevicePresence(statusFixture({ signedIn: false }))).toMatchObject({
+      state: 'offline',
+    });
+    expect(
+      presentLocalDevicePresence(statusFixture({ lastError: 'credential_repair_required' })),
+    ).toMatchObject({ state: 'error', label: '异常' });
+    expect(presentLocalDevicePresence(null)).toMatchObject({ state: 'offline' });
+  });
+
+  it('infers managed-device presence from lastSeenAt and keeps expiry/revocation red', () => {
+    expect(
+      presentManagedDevicePresence(managedDevice(), 'device-current', statusFixture(), NOW),
+    ).toMatchObject({ state: 'online', label: '在线' });
+    expect(
+      presentManagedDevicePresence(
+        managedDevice({ lastSeenAt: NOW - 10 * 60_000 }),
+        'device-current',
+        statusFixture(),
+        NOW,
+      ),
+    ).toMatchObject({ state: 'offline', label: '离线' });
+    expect(
+      presentManagedDevicePresence(
+        managedDevice({ revokedAt: NOW - 1 }),
+        'device-current',
+        statusFixture(),
+        NOW,
+      ),
+    ).toMatchObject({ state: 'error', label: '异常' });
+    expect(
+      presentManagedDevicePresence(
+        managedDevice({ expiresAt: NOW - 1 }),
+        'device-current',
+        statusFixture(),
+        NOW,
+      ),
+    ).toMatchObject({ state: 'error', label: '异常' });
+    expect(
+      presentManagedDevicePresence(managedDevice(), managedDevice().deviceId, statusFixture(), NOW),
+    ).toMatchObject({ state: 'online' });
+    expect(presentManagedDevicePlatform(managedDevice())).toBe('Android');
+    expect(presentManagedDevicePlatform(managedDevice({ platform: 'windows' }))).toBe('Windows');
+    expect(
+      presentManagedDevicePlatform(managedDevice({ platform: 'web', deviceKind: 'tablet' })),
+    ).toBe('Web');
+    expect(presentManagedDeviceLastActive(managedDevice(), NOW)).toBe('最后活跃 1 分钟前');
+    expect(presentManagedDeviceLastActive(managedDevice({ lastSeenAt: null }), NOW)).toBe(
+      '尚未上报活动',
+    );
+  });
+
+  it('shows a human failure reason instead of the durable machine code', () => {
+    const health = presentDeviceSyncHealth(
+      statusFixture({ lastError: 'authentication_failed', lastSyncAt: NOW - 90_000 }),
+      createDeviceSyncHealthObservation(),
+      NOW,
+    );
+    expect(health.lastSuccess).toMatchObject({ label: '最近成功', value: '1 分钟前' });
+    expect(health.failure).toMatchObject({
+      label: '最近失败',
+      value: '最近一次设备凭据校验未通过',
+      tone: 'danger',
+    });
+    expect(JSON.stringify(health.failure)).not.toContain('authentication_failed');
+  });
+
+  it('keeps the empty failure slot neutral when no attempt has failed', () => {
+    const health = presentDeviceSyncHealth(statusFixture({ lastError: null }), null, NOW);
+    expect(health.failure).toBeNull();
+    expect(health.retryCount).toMatchObject({ label: '重试次数', value: '0 次', tone: 'neutral' });
+  });
+
+  it('counts down to the next automatic check from the last observed attempt', () => {
+    const observation: DeviceSyncHealthObservation = {
+      ...createDeviceSyncHealthObservation(),
+      lastAttemptAt: NOW - 30_000,
+    };
+    const health = presentDeviceSyncHealth(
+      statusFixture({ lastError: 'network_error', lastSyncAt: NOW - 600_000 }),
+      observation,
+      NOW,
+    );
+    expect(health.nextRetry).toMatchObject({
+      label: '下次重试',
+      value: '00:30',
+      tone: 'neutral',
+    });
+    expect(health.nextRetry.detail).toContain('每 60 秒');
+    expect(health.retryCount).toMatchObject({ value: '0 次' });
+    expect(formatDeviceSyncCountdown(42)).toBe('00:42');
+    expect(formatDeviceSyncCountdown(600)).toBe('10:00');
+    expect(formatDeviceSyncCountdown(-5)).toBe('00:00');
+  });
+
+  it('says when automatic retry is off or not yet observed', () => {
+    expect(
+      presentDeviceSyncHealth(statusFixture({ autoSync: false }), null, NOW).nextRetry.value,
+    ).toBe('自动重试已关闭');
+    expect(
+      presentDeviceSyncHealth(
+        statusFixture({ lastSyncAt: null, lastError: null }),
+        createDeviceSyncHealthObservation(),
+        NOW,
+      ).nextRetry.value,
+    ).toBe('等待首次自动检查');
+    expect(presentDeviceSyncHealth(null, null, NOW).nextRetry.value).toBe('正在检查');
+  });
+
+  it('counts observed retries and clears them on a success', () => {
+    let observation = createDeviceSyncHealthObservation();
+    observation = observeDeviceSyncHealth(
+      observation,
+      statusFixture({ running: true, lastSyncAt: null }),
+      1_000,
+    );
+    expect(observation.lastAttemptAt).toBe(1_000);
+    observation = observeDeviceSyncHealth(
+      observation,
+      statusFixture({ running: false, lastSyncAt: null, lastError: 'network_error' }),
+      2_000,
+    );
+    expect(observation.consecutiveFailures).toBe(1);
+    observation = observeDeviceSyncHealth(
+      observation,
+      statusFixture({ running: true, lastSyncAt: null }),
+      3_000,
+    );
+    observation = observeDeviceSyncHealth(
+      observation,
+      statusFixture({ running: false, lastSyncAt: null, lastError: 'network_error' }),
+      4_000,
+    );
+    expect(observation.consecutiveFailures).toBe(2);
+
+    let manual = recordDeviceSyncAttempt(observation, {
+      at: 5_000,
+      succeeded: false,
+      errorCode: 'sync_failed',
+    });
+    expect(manual.consecutiveFailures).toBe(3);
+    manual = recordDeviceSyncAttempt(manual, { at: 6_000, succeeded: true });
+    expect(manual.consecutiveFailures).toBe(0);
+
+    const recovered = observeDeviceSyncHealth(
+      observation,
+      statusFixture({ running: false, lastSyncAt: 7_000, lastError: null }),
+      8_000,
+    );
+    expect(recovered).toMatchObject({
+      consecutiveFailures: 0,
+      lastSuccessAt: 7_000,
+      lastAttemptAt: 7_000,
+    });
+  });
+
+  it('builds a scannable version-1 pairing QR that matches the reference matrix', () => {
+    const matrix = createPairingQrMatrix('12345678');
+    expect(matrix).not.toBeNull();
+    expect(matrix!.size).toBe(21);
+    expect(matrix!.modules).toHaveLength(21 * 21);
+    expect(matrix!.mask).toBeGreaterThanOrEqual(0);
+    expect(matrix!.mask).toBeLessThan(8);
+    const rows: string[] = [];
+    for (let y = 0; y < matrix!.size; y += 1) {
+      let row = '';
+      for (let x = 0; x < matrix!.size; x += 1) {
+        row += matrix!.modules[y * matrix!.size + x] ? '1' : '0';
+      }
+      rows.push(row);
+    }
+    // 交叉核对：segno 以 version=1 / error=M / mode=numeric / mask=6 生成的同一矩阵。
+    expect(rows).toEqual([
+      '111111101011001111111',
+      '100000101000101000001',
+      '101110101101101011101',
+      '101110100010001011101',
+      '101110101100101011101',
+      '100000100111101000001',
+      '111111101010101111111',
+      '000000000101100000000',
+      '100111111110110010111',
+      '101010010110101011110',
+      '101110100100011010000',
+      '111101011011000001111',
+      '111001111010001001001',
+      '000000001011100100111',
+      '111111101100111110010',
+      '100000101011110111100',
+      '101110101001101100001',
+      '101110101111100011100',
+      '101110100000001001111',
+      '100000100010011010101',
+      '111111101001000000110',
+    ]);
+    const at = (x: number, y: number) => matrix!.modules[y * matrix!.size + x];
+    for (const [originX, originY] of [
+      [0, 0],
+      [14, 0],
+      [0, 14],
+    ]) {
+      for (let y = 0; y < 7; y += 1) {
+        for (let x = 0; x < 7; x += 1) {
+          const ring = Math.max(Math.abs(x - 3), Math.abs(y - 3));
+          expect(at(originX + x, originY + y)).toBe(ring !== 2);
+        }
+      }
+    }
+    for (let x = 8; x < 13; x += 1) {
+      expect(at(x, 6)).toBe(x % 2 === 0);
+    }
+    expect(createPairingQrMatrix('12345678')).toEqual(matrix);
+    expect(createPairingQrMatrix('87654321')!.modules).not.toEqual(matrix!.modules);
+    expect(createPairingQrMatrix('1234567')).toBeNull();
+    expect(createPairingQrMatrix('abcdefgh')).toBeNull();
   });
 });

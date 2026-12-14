@@ -162,6 +162,16 @@ describe('专注色与计时仪表样式的保存恢复', () => {
     delete legacy.timerStyle;
     expect(mergeSettings(DEFAULT_SETTINGS, legacy).timerStyle).toBe('standard');
   });
+
+  it('空闲自动暂停阈值缺省 10 分钟，变更归入 general 域', () => {
+    expect(DEFAULT_SETTINGS.idleAutoPauseSeconds).toBe(600);
+    const next = mergeSettings(DEFAULT_SETTINGS, { idleAutoPauseSeconds: 120 });
+    expect(next.idleAutoPauseSeconds).toBe(120);
+    expect(detectSettingsChangedDomains(DEFAULT_SETTINGS, next)).toEqual(['general']);
+    const legacy = { ...DEFAULT_SETTINGS } as Partial<AppSettings>;
+    delete legacy.idleAutoPauseSeconds;
+    expect(mergeSettings(DEFAULT_SETTINGS, legacy).idleAutoPauseSeconds).toBe(600);
+  });
 });
 
 describe('cloud task provider policy', () => {

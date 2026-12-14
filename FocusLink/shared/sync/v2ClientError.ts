@@ -1,16 +1,26 @@
-export type SyncV2ClientErrorCode =
-  | 'aborted'
-  | 'authentication_failed'
-  | 'authorization_failed'
-  | 'contract_error'
-  | 'cursor_ahead'
-  | 'invalid_exchange_request'
-  | 'network_error'
-  | 'rate_limited'
-  | 'response_too_large'
-  | 'server_error'
-  | 'sync_failed'
-  | 'timeout';
+export const SYNC_V2_CLIENT_ERROR_CODES = [
+  'aborted',
+  'authentication_failed',
+  'authorization_failed',
+  'contract_error',
+  'credential_repair_required',
+  'cursor_ahead',
+  'invalid_exchange_request',
+  'network_error',
+  'rate_limited',
+  'response_too_large',
+  'server_error',
+  'sync_failed',
+  'timeout',
+] as const;
+
+export type SyncV2ClientErrorCode = (typeof SYNC_V2_CLIENT_ERROR_CODES)[number];
+
+const SYNC_V2_CLIENT_ERROR_CODE_SET = new Set<string>(SYNC_V2_CLIENT_ERROR_CODES);
+
+export function isSyncV2ClientErrorCode(value: unknown): value is SyncV2ClientErrorCode {
+  return typeof value === 'string' && SYNC_V2_CLIENT_ERROR_CODE_SET.has(value);
+}
 
 export class SyncV2ClientError extends Error {
   readonly code: SyncV2ClientErrorCode;
@@ -54,7 +64,8 @@ export class SyncV2ClientError extends Error {
  * Retryability is expressed by the code, not by the message text:
  * - retryable transport/backpressure: `network_error`, `timeout`, `rate_limited`, `server_error`
  * - terminal for this account/device: `authentication_failed`, `authorization_failed`,
- *   `contract_error`, `invalid_exchange_request`, `cursor_ahead`, `response_too_large`
+ *   `credential_repair_required`, `contract_error`, `invalid_exchange_request`,
+ *   `cursor_ahead`, `response_too_large`
  */
 export function classifySyncV2Error(error: unknown): SyncV2ClientErrorCode {
   if (error instanceof SyncV2ClientError) return error.code;

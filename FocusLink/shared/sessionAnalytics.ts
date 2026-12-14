@@ -2,13 +2,17 @@ import type { FocusSegment, FocusSession, PauseEvent } from './types';
 import { segmentTaskKey } from './analyticsScope';
 import { buildCalendarDayLedger } from './dayLedgerAnalytics';
 import type {
+  SessionAnalyticsComparison,
   SessionAnalyticsDaily,
+  SessionAnalyticsHeatmapDay,
   SessionAnalyticsHourly,
+  SessionAnalyticsPauseSummary,
   SessionAnalyticsRange,
   SessionAnalyticsResult,
   SessionAnalyticsSubject,
   SessionAnalyticsTask,
   SessionAnalyticsTimelineItem,
+  SessionDaySlice,
 } from './ipc/api';
 import { ALL_SUBJECTS, resolveSegmentSubject, TOMATODO_FALLBACK_SUBJECT } from './tomatodoPolicy';
 
@@ -16,6 +20,14 @@ export interface SessionAnalyticsSource {
   sessions: FocusSession[];
   segments: FocusSegment[];
   pauses: PauseEvent[];
+}
+
+/** The daily focus ledger keeps live sessions and uses range-clipped time for completed ones. */
+export function includesFocusSessionInDailyLedger(
+  session: Pick<FocusSession, 'endedAt'>,
+  activeMs: number | undefined,
+): boolean {
+  return session.endedAt === null || (activeMs ?? 0) > 0;
 }
 
 function startOfLocalDay(timestamp: number): number {
@@ -27,6 +39,12 @@ function startOfLocalDay(timestamp: number): number {
 function endOfLocalDay(timestamp: number): number {
   const value = new Date(timestamp);
   value.setHours(23, 59, 59, 999);
+  return value.getTime();
+}
+
+function nextLocalDay(timestamp: number): number {
+  const value = new Date(startOfLocalDay(timestamp));
+  value.setDate(value.getDate() + 1);
   return value.getTime();
 }
 
@@ -165,6 +183,385 @@ function addProportionalSessionValue(
   }
 }
 
+/**
+ * Split one recorded value across the day window using its wall-clock span.
+ * Zero-length rows still carry their recorded value on the day they start on,
+ * otherwise the whole-session sum invariant would silently lose it.
+ */
+function shareInDayWindow(
+  start: number,
+  end: number,
+  recordedMs: number,
+  windowStart: number,
+  windowEnd: number,
+): number {
+  if (recordedMs <= 0) return 0;
+  const span = end - start;
+  if (span <= 0) {
+    return start >= windowStart && start < windowEnd ? recordedMs : 0;
+  }
+  const overlap = Math.min(end, windowEnd) - Math.max(start, windowStart);
+  return overlap > 0 ? recordedMs * (overlap / span) : 0;
+}
+
+function clipSegmentToDay(
+  segment: FocusSegment,
+  windowStart: number,
+  windowEnd: number,
+  sessionEnd: number,
+): FocusSegment | null {
+  const recordedEnd = effectiveEnd(segment.startedAt, segment.endedAt, segment.activeElapsedMs);
+  const start = Math.max(segment.startedAt, windowStart);
+  const end = Math.min(recordedEnd, windowEnd);
+  if (end <= start) return null;
+  // An open segment keeps endedAt=null only on the session's final day; earlier
+  // days must close at local midnight so a cross-day block can be drawn as a break.
+  const openAtSessionEnd = segment.endedAt === null && windowEnd >= sessionEnd;
+  return {
+    ...segment,
+    startedAt: start,
+    endedAt: openAtSessionEnd ? null : end,
+    activeElapsedMs: shareInDayWindow(
+      segment.startedAt,
+      recordedEnd,
+      segment.activeElapsedMs,
+      windowStart,
+      windowEnd,
+    ),
+  };
+}
+
+function clipPauseToDay(
+  pause: PauseEvent,
+  windowStart: number,
+  windowEnd: number,
+  sessionEnd: number,
+): PauseEvent | null {
+  const recordedEnd = effectiveEnd(pause.pauseStartedAt, pause.pauseEndedAt, pause.durationMs);
+  const start = Math.max(pause.pauseStartedAt, windowStart);
+  const end = Math.min(recordedEnd, windowEnd);
+  if (end <= start) return null;
+  const openAtSessionEnd = pause.pauseEndedAt === null && windowEnd >= sessionEnd;
+  return {
+    ...pause,
+    pauseStartedAt: start,
+    pauseEndedAt: openAtSessionEnd ? null : end,
+    durationMs: shareInDayWindow(
+      pause.pauseStartedAt,
+      recordedEnd,
+      pause.durationMs,
+      windowStart,
+      windowEnd,
+    ),
+  };
+}
+
+function buildSessionDaySlices(
+  sessions: FocusSession[],
+  segments: FocusSegment[],
+  pauses: PauseEvent[],
+  referenceNow: number,
+  rangeStart: number,
+  rangeEnd: number,
+): SessionDaySlice[] {
+  const segmentsBySession = new Map<string, FocusSegment[]>();
+  for (const segment of segments) {
+    const list = segmentsBySession.get(segment.sessionId) ?? [];
+    list.push(segment);
+    segmentsBySession.set(segment.sessionId, list);
+  }
+  const pausesBySession = new Map<string, PauseEvent[]>();
+  for (const pause of pauses) {
+    const list = pausesBySession.get(pause.sessionId) ?? [];
+    list.push(pause);
+    pausesBySession.set(pause.sessionId, list);
+  }
+
+  const slices: SessionDaySlice[] = [];
+  for (const session of sessions) {
+    const sessionSegments = segmentsBySession.get(session.id) ?? [];
+    const sessionPauses = pausesBySession.get(session.id) ?? [];
+    // Running sessions stop at now; completed sessions keep their real endedAt.
+    const rawEnd =
+      session.endedAt === null
+        ? Math.max(session.startedAt, referenceNow)
+        : Math.max(session.startedAt, session.endedAt);
+    const hasAnyRecord =
+      session.activeElapsedMs > 0 ||
+      session.pauseElapsedMs > 0 ||
+      sessionSegments.length > 0 ||
+      sessionPauses.length > 0;
+    if (rawEnd <= session.startedAt && !hasAnyRecord) continue;
+    // A zero-length legacy row can still carry recorded milliseconds; give it a
+    // 1ms window so the invariant has somewhere to land instead of dropping it.
+    const sessionEnd = rawEnd > session.startedAt ? rawEnd : session.startedAt + 1;
+    const hasRecordedSegments = sessionSegments.length > 0;
+    const hasRecordedPauses = sessionPauses.length > 0;
+
+    const windowStart = Math.max(session.startedAt, rangeStart);
+    const windowEnd = Math.min(sessionEnd, rangeEnd + 1);
+    if (windowEnd <= windowStart) continue;
+
+    let dayStart = startOfLocalDay(windowStart);
+    while (dayStart < windowEnd) {
+      const dayEnd = nextLocalDay(dayStart);
+      const start = Math.max(windowStart, dayStart);
+      const end = Math.min(windowEnd, dayEnd);
+      if (end > start) {
+        let activeMs = 0;
+        if (hasRecordedSegments) {
+          for (const segment of sessionSegments) {
+            const segmentEnd = effectiveEnd(
+              segment.startedAt,
+              segment.endedAt,
+              segment.activeElapsedMs,
+            );
+            activeMs += shareInDayWindow(
+              segment.startedAt,
+              segmentEnd,
+              segment.activeElapsedMs,
+              start,
+              end,
+            );
+          }
+        } else {
+          activeMs = shareInDayWindow(
+            session.startedAt,
+            sessionEnd,
+            session.activeElapsedMs,
+            start,
+            end,
+          );
+        }
+
+        let pauseMs = 0;
+        if (hasRecordedPauses) {
+          for (const pause of sessionPauses) {
+            const pauseEnd = effectiveEnd(
+              pause.pauseStartedAt,
+              pause.pauseEndedAt,
+              pause.durationMs,
+            );
+            pauseMs += shareInDayWindow(
+              pause.pauseStartedAt,
+              pauseEnd,
+              pause.durationMs,
+              start,
+              end,
+            );
+          }
+        } else {
+          pauseMs = shareInDayWindow(
+            session.startedAt,
+            sessionEnd,
+            session.pauseElapsedMs,
+            start,
+            end,
+          );
+        }
+
+        const daySegments = sessionSegments.flatMap((segment) => {
+          const clipped = clipSegmentToDay(segment, start, end, sessionEnd);
+          return clipped ? [clipped] : [];
+        });
+        const dayPauses = sessionPauses.flatMap((pause) => {
+          const clipped = clipPauseToDay(pause, start, end, sessionEnd);
+          return clipped ? [clipped] : [];
+        });
+
+        if (activeMs <= 0 && pauseMs <= 0 && daySegments.length === 0 && dayPauses.length === 0) {
+          dayStart = dayEnd;
+          continue;
+        }
+
+        slices.push({
+          sessionId: session.id,
+          date: dayKey(dayStart),
+          start,
+          end,
+          activeMs,
+          pauseMs,
+          // "Crossed this day" means the whole session has real time on the
+          // other side of local midnight; a session ending exactly at 00:00
+          // must not mark the previous day as crossDay. A running session uses
+          // its clipped now as the effective end.
+          crossDay: session.startedAt < dayStart || sessionEnd > dayEnd,
+          fullStart: session.startedAt,
+          fullEnd: session.endedAt,
+          segments: daySegments,
+          pauses: dayPauses,
+        });
+      }
+      dayStart = dayEnd;
+    }
+  }
+
+  return slices.sort(
+    (left, right) =>
+      left.date.localeCompare(right.date) ||
+      left.start - right.start ||
+      left.sessionId.localeCompare(right.sessionId),
+  );
+}
+
+const HEATMAP_DAY_COUNT = 30;
+
+/**
+ * 与请求窗口等长的紧邻前一段：右端停在窗口起点前 1ms，两段不会重叠。
+ * range.end 是闭区间上界，所以长度用 end - start + 1。
+ */
+function previousPeriod(range: SessionAnalyticsRange): { start: number; end: number } {
+  const length = range.end - range.start + 1;
+  return { start: range.start - length, end: range.start - 1 };
+}
+
+/**
+ * 任意窗口内的有效专注，口径与主统计的 totals.activeMs 一致：
+ * 有片段记录的会话按片段裁剪，无片段的 legacy 会话按墙钟比例裁剪会话总量。
+ */
+function activeMsInRange(
+  sessions: FocusSession[],
+  segments: FocusSegment[],
+  rangeStart: number,
+  rangeEnd: number,
+): number {
+  const segmentsBySession = new Map<string, FocusSegment[]>();
+  for (const segment of segments) {
+    const list = segmentsBySession.get(segment.sessionId) ?? [];
+    list.push(segment);
+    segmentsBySession.set(segment.sessionId, list);
+  }
+  let totalMs = 0;
+  for (const session of sessions) {
+    const sessionEnd = effectiveEnd(session.startedAt, session.endedAt, session.wallElapsedMs);
+    if (!overlaps(session.startedAt, sessionEnd, rangeStart, rangeEnd)) continue;
+    const sessionSegments = segmentsBySession.get(session.id) ?? [];
+    if (sessionSegments.length > 0) {
+      for (const segment of sessionSegments) {
+        totalMs += clippedRecordedDuration(
+          segment.startedAt,
+          effectiveEnd(segment.startedAt, segment.endedAt, segment.activeElapsedMs),
+          rangeStart,
+          rangeEnd,
+          segment.activeElapsedMs,
+        );
+      }
+      continue;
+    }
+    if (session.activeElapsedMs > 0) {
+      totalMs += clippedRecordedDuration(
+        session.startedAt,
+        sessionEnd,
+        rangeStart,
+        rangeEnd,
+        session.activeElapsedMs,
+      );
+    }
+  }
+  return totalMs;
+}
+
+/**
+ * 暂停汇总：只收与窗口有交集的暂停，时长一律取裁剪后的值。
+ * count 按契约只数「起点落在窗口内」的暂停，跨窗口暂停只进 items 与 totalMs。
+ */
+function buildPauseSummary(
+  pauses: PauseEvent[],
+  range: SessionAnalyticsRange,
+): SessionAnalyticsPauseSummary {
+  const items: Array<{ start: number; end: number; durationMs: number }> = [];
+  let count = 0;
+  let totalMs = 0;
+  let longestMs = 0;
+  for (const pause of pauses) {
+    const recordedEnd = effectiveEnd(pause.pauseStartedAt, pause.pauseEndedAt, pause.durationMs);
+    const start = Math.max(pause.pauseStartedAt, range.start);
+    // 与 timeline 一致：range.end 是闭区间上界，裁剪右端取 end + 1。
+    const end = Math.min(recordedEnd, range.end + 1);
+    if (end <= start) continue;
+    const durationMs = clippedRecordedDuration(
+      pause.pauseStartedAt,
+      recordedEnd,
+      range.start,
+      range.end,
+      pause.durationMs,
+    );
+    if (pause.pauseStartedAt >= range.start && pause.pauseStartedAt <= range.end) count += 1;
+    totalMs += durationMs;
+    longestMs = Math.max(longestMs, durationMs);
+    // items 是裁剪后的新对象，绝不把原始 PauseEvent 交给 renderer 改。
+    items.push({ start, end, durationMs });
+  }
+  items.sort((left, right) => left.start - right.start || left.end - right.end);
+  return {
+    count,
+    totalMs,
+    longestMs,
+    averageMs: count > 0 ? totalMs / count : 0,
+    items,
+  };
+}
+
+function heatmapLevel(activeMs: number, maxActiveMs: number): SessionAnalyticsHeatmapDay['level'] {
+  if (activeMs <= 0 || maxActiveMs <= 0) return 0;
+  const ratio = activeMs / maxActiveMs;
+  if (ratio <= 0.25) return 1;
+  if (ratio <= 0.5) return 2;
+  if (ratio <= 0.75) return 3;
+  return 4;
+}
+
+function buildHeatmap(
+  dailyMap: Map<string, SessionAnalyticsDaily>,
+  referenceNow: number,
+  range: SessionAnalyticsRange,
+): SessionAnalyticsHeatmapDay[] {
+  const days: SessionAnalyticsHeatmapDay[] = [];
+  let dayStart = startOfLocalDay(referenceNow);
+  for (let index = 0; index < HEATMAP_DAY_COUNT; index += 1) {
+    const dayEnd = nextLocalDay(dayStart);
+    const date = dayKey(dayStart);
+    const inRange = dayStart <= range.end && dayEnd > range.start;
+    days.push({
+      date,
+      // 窗口外按契约强制归零：热力只展示请求区间内的真实账本，不拿范围外数据凑色块。
+      activeMs: inRange ? (dailyMap.get(date)?.activeMs ?? 0) : 0,
+      level: 0,
+      inRange,
+    });
+    const previous = new Date(dayStart);
+    previous.setDate(previous.getDate() - 1);
+    dayStart = previous.getTime();
+  }
+  days.reverse();
+  const maxActiveMs = days.reduce((max, item) => Math.max(max, item.activeMs), 0);
+  for (const item of days) item.level = heatmapLevel(item.activeMs, maxActiveMs);
+  return days;
+}
+
+/**
+ * 从今天（区间末尾晚于今天时截到今天）往前数连续 activeMs>0 的自然日，断一天即停。
+ * 只认 dailyMap 里有的自然日：区间之前没有账本，不能凭空续上。
+ */
+function buildStreak(
+  dailyMap: Map<string, SessionAnalyticsDaily>,
+  referenceNow: number,
+  range: SessionAnalyticsRange,
+): number {
+  const firstDay = startOfLocalDay(range.start);
+  let cursor = Math.min(startOfLocalDay(referenceNow), startOfLocalDay(range.end));
+  let streak = 0;
+  while (cursor >= firstDay) {
+    const item = dailyMap.get(dayKey(cursor));
+    if (!item || item.activeMs <= 0) break;
+    streak += 1;
+    const previous = new Date(cursor);
+    previous.setDate(previous.getDate() - 1);
+    cursor = previous.getTime();
+  }
+  return streak;
+}
+
 function normalizeRange(range: SessionAnalyticsRange): SessionAnalyticsRange {
   const start = Math.min(range.start, range.end);
   const end = Math.max(range.start, range.end);
@@ -267,6 +664,17 @@ export function buildSessionAnalytics(
   const sessionPauses = source.pauses.filter((pause) => sessionIds.has(pause.sessionId));
   const sessionsWithRecordedSegments = new Set(sessionSegments.map((segment) => segment.sessionId));
   const sessionsWithRecordedPauses = new Set(sessionPauses.map((pause) => pause.sessionId));
+  // Day slices stay inside the requested range but split at local natural-day
+  // boundaries: a session spanning midnight must not lose or double-count time, and
+  // a single-day query must not leak the neighbouring day's slice.
+  const daySlices = buildSessionDaySlices(
+    sessions,
+    sessionSegments,
+    sessionPauses,
+    referenceNow,
+    range.start,
+    range.end,
+  );
   for (const session of sessions) {
     if (!sessionsWithRecordedSegments.has(session.id) && session.activeElapsedMs > 0) {
       addProportionalSessionValue(
@@ -543,6 +951,24 @@ export function buildSessionAnalytics(
     },
   );
 
+  const pauseSummary = buildPauseSummary(pauses, range);
+  const previousRange = previousPeriod(range);
+  const previousActiveMs = activeMsInRange(
+    source.sessions,
+    source.segments,
+    previousRange.start,
+    previousRange.end,
+  );
+  const deltaMs = totals.activeMs - previousActiveMs;
+  const comparison: SessionAnalyticsComparison = {
+    previousActiveMs,
+    deltaMs,
+    deltaRatio: previousActiveMs > 0 ? deltaMs / previousActiveMs : null,
+  };
+  // 热力与连续天数始终以 referenceNow 为「今天」，与请求区间是不是历史范围无关。
+  const heatmap = buildHeatmap(dailyMap, referenceNow, range);
+  const streak = buildStreak(dailyMap, referenceNow, range);
+
   const activeValues = daily.map((item) => item.activeMs);
   const averageDailyActiveMs =
     activeValues.length === 0
@@ -584,8 +1010,13 @@ export function buildSessionAnalytics(
     sessions,
     sessionActive,
     timeline,
+    daySlices,
     dayLedgers,
     totals,
+    pauseSummary,
+    comparison,
+    heatmap,
+    streak,
     stability: {
       activeDays: daily.filter((item) => item.activeMs > 0).length,
       calendarDays: daily.length,

@@ -5,6 +5,7 @@ import { getSetting, setSetting, resetFailedSyncItems, getDb } from './db/index.
 import { DEFAULT_SETTINGS, resolveTaskWorkspaceAppearance } from '@shared/types';
 import type { AppSettings, TaskWorkspaceAppearance } from '@shared/types';
 import { mergeSettings } from '@shared/settingsPolicy';
+import { normalizeIdleAutoPauseSeconds } from '@shared/focus/focusTimeLimits';
 import { resolveFocusColor, resolveFontProfile, resolveTimerStyle } from '@shared/theme';
 import { getExpandedMiniWindowSize } from '@shared/miniWindowLayout';
 import { logger } from './logger.js';
@@ -87,6 +88,7 @@ export function getSettings(): AppSettings {
   applyFocusLinkTasksV01294Migration(settings);
   applyTomatodoSessionGrainV161Migration();
   normalizeSegmentBehavior(settings);
+  normalizeIdleAutoPauseSecondsSetting(settings);
   normalizeAppearanceSettings(settings);
   normalizeTaskWorkspaceAppearance(settings);
   normalizeTomatodoFallback(settings);
@@ -157,6 +159,15 @@ function normalizeTaskWorkspaceAppearance(settings: AppSettings): void {
   }
   logger.info('settings', 'normalize task workspace appearance', { from: current, to: resolved });
   settings.taskWorkspaceAppearance = resolved;
+  store.store = settings;
+  setSetting(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+/** 空闲自动暂停阈值只接受 60 秒–1 小时；旧设置缺字段时补默认，非法值回落。 */
+function normalizeIdleAutoPauseSecondsSetting(settings: AppSettings): void {
+  const normalized = normalizeIdleAutoPauseSeconds(settings.idleAutoPauseSeconds);
+  if (normalized === settings.idleAutoPauseSeconds) return;
+  settings.idleAutoPauseSeconds = normalized;
   store.store = settings;
   setSetting(SETTINGS_KEY, JSON.stringify(settings));
 }
@@ -585,6 +596,7 @@ function applyTomatodoSessionGrainV161Migration(): void {
 
 export function saveSettings(settings: AppSettings): AppSettings {
   settings.tomatodo.defaultSubject = '学习';
+  settings.idleAutoPauseSeconds = normalizeIdleAutoPauseSeconds(settings.idleAutoPauseSeconds);
   settings.taskWorkspaceAppearance = resolveTaskWorkspaceAppearance(
     settings.taskWorkspaceAppearance,
   );

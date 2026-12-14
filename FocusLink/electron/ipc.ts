@@ -56,7 +56,11 @@ import {
   ensureTomatodoBridge,
   getTomatodoBridgeStatus,
 } from './integrations/tomatodo/bridgeLifecycle.js';
-import { getDeviceSyncStatus, runDeviceSync } from './sync/deviceSyncService.js';
+import {
+  getDeviceSyncStatus,
+  runAutomaticDeviceSync,
+  runDeviceSync,
+} from './sync/deviceSyncService.js';
 import {
   approveDeviceSyncPairingCode,
   createDeviceSyncPairingCode,
@@ -76,7 +80,7 @@ import {
   listPauses,
   listPausesInSessionRange,
   getSegment,
-  deleteSegment,
+  deleteFinishedSegment,
   deleteSyncQueueForSegments,
 } from './db/index.js';
 import { exportSessionById } from './export.js';
@@ -549,15 +553,19 @@ export function registerIpc(
     }
     const start = Math.min(range.start, range.end);
     const end = Math.max(range.start, range.end);
-    const sessions = listSessionsInRange(start, end);
-    const segments = listSegmentsInSessionRange(start, end);
-    const pauses = listPausesInSessionRange(start, end);
+    // 环比要读「等长的紧邻上一段」，所以取数窗口向前多拉一个 span。
+    // 共享层仍按 range 裁剪，窗口外的会话不会污染总计。
+    const span = Math.max(1, end - start + 1);
+    const queryStart = start - span;
+    const sessions = listSessionsInRange(queryStart, end);
+    const segments = listSegmentsInSessionRange(queryStart, end);
+    const pauses = listPausesInSessionRange(queryStart, end);
     // 与 listSessionsInRange 的 SQL 谓词保持一致：只有时间上落在范围内的实时会话才注入。
     const live = liveProjection();
     if (
       live &&
       live.session.startedAt <= end &&
-      (live.session.endedAt ?? live.session.startedAt + live.session.wallElapsedMs) >= start &&
+      (live.session.endedAt ?? live.session.startedAt + live.session.wallElapsedMs) >= queryStart &&
       !sessions.some((session) => session.id === live.session.id)
     ) {
       sessions.push(live.session);
@@ -621,32 +629,31 @@ export function registerIpc(
     });
   });
 
-  /** 删除单个 segment：先删云端专注记录，再删本地 */
+  /** 删除已结束会话的一段专注。番茄 To-do 的记录属于整场会话。 */
   ipcMain.handle('segments:delete', async (_e, id: string) => {
-    const segment = getSegment(id);
-    if (!segment) return { cloudDeleted: false, tomatodoDeleted: 0 };
-    const snapshot = timer.getSnapshot();
-    if (
-      snapshot.currentSegmentId === id &&
-      (snapshot.state === 'running' || snapshot.state === 'paused')
-    ) {
-      throw new Error('当前片段仍在计时，不能删除。');
-    }
+    if (typeof id !== 'string' || !id.trim()) throw new Error('片段 ID 无效。');
 
     return withPendingSyncExclusive(async () => {
-      deleteSyncQueueForSegments([id]);
+      const segment = getSegment(id);
+      if (!segment) return { cloudDeleted: false, tomatodoDeleted: 0 };
+      const session = getSessionDb(segment.sessionId);
+      if (
+        !session ||
+        session.status === 'active' ||
+        session.endedAt === null ||
+        segment.endedAt === null
+      ) {
+        throw new Error('专注结束后才能删除片段。');
+      }
       try {
-        const external = await deleteExternalRecordsForSegment(segment);
-        deleteSegment(id);
-        logger.info('ipc', 'segment deleted', {
-          segmentId: id,
-          cloudDeleted: external.didaDeleted,
-          tomatodoDeleted: external.tomatodoDeleted,
-        });
-        return {
-          cloudDeleted: external.didaDeleted,
-          tomatodoDeleted: external.tomatodoDeleted,
-        };
+        const cloudDeleted = await deleteDidaFocusForSegment(segment);
+        if (deleteFinishedSegment(id) && getSettings().deviceSync.autoSync) {
+          void runAutomaticDeviceSync().catch(() => {
+            // The automatic sync service retains its diagnostic and will retry from SQLite.
+          });
+        }
+        logger.info('ipc', 'segment deleted', { segmentId: id, cloudDeleted });
+        return { cloudDeleted, tomatodoDeleted: 0 };
       } catch (error) {
         logger.warn('ipc', 'segment external deletion failed; local record preserved', {
           segmentId: id,

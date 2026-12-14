@@ -84,6 +84,256 @@ export class DeviceSyncPairingError extends Error {
   }
 }
 
+export type MobilePairingPhase = 'idle' | 'submitting' | 'waiting' | 'success' | 'error';
+
+export type MobilePairingFailureKind =
+  | 'invalid_pairing_code'
+  | 'pairing_expired'
+  | 'offline'
+  | 'network_unreachable'
+  | 'authentication_required'
+  | 'service_unavailable'
+  | 'waiting_timeout'
+  | 'unknown';
+
+/** User-facing pairing failure. Raw transport codes never reach the sheet. */
+export interface MobilePairingFailure {
+  kind: MobilePairingFailureKind;
+  title: string;
+  detail: string;
+  retryable: boolean;
+}
+
+export interface MobilePairingState {
+  phase: MobilePairingPhase;
+  /** Normalized digits. Editable while idle/error, frozen while submitting/waiting. */
+  code: string;
+  failure: MobilePairingFailure | null;
+  approvedDisplayName: string | null;
+  /** Local deadline for waiting on the other device; not a credential expiry. */
+  expiresAt: number | null;
+}
+
+export type MobilePairingEvent =
+  | { type: 'edit'; code: string }
+  | { type: 'submit'; code: string }
+  | { type: 'approved'; displayName: string; expiresAt: number }
+  | { type: 'confirmed' }
+  | { type: 'fail'; error: unknown; online?: boolean }
+  | { type: 'reset' };
+
+export const MOBILE_PAIRING_PHASE_COPY: Record<
+  MobilePairingPhase,
+  { title: string; detail: string }
+> = {
+  idle: {
+    title: '扫码 / 输入码',
+    detail: '输入电脑上的 8 位配对码；扫码或手动输入都可以。',
+  },
+  submitting: {
+    title: '正在核对配对码',
+    detail: '正在向云端确认，请保持页面打开。',
+  },
+  waiting: {
+    title: '等待桌面确认',
+    detail: '已批准，桌面会自动完成加入；这台手机不需要再操作。',
+  },
+  success: {
+    title: '配对成功',
+    detail: '电脑已加入同一同步空间；任务、实时状态和账本会自动更新。',
+  },
+  error: {
+    title: '配对没有完成',
+    detail: '按下面的原因处理后可以直接重试。',
+  },
+};
+
+const MOBILE_PAIRING_FAILURE_COPY: Record<
+  MobilePairingFailureKind,
+  Omit<MobilePairingFailure, 'kind'>
+> = {
+  invalid_pairing_code: {
+    title: '配对码不对',
+    detail: '请核对桌面上的 8 位数字；空格可以忽略，其它字符不会被自动改写。',
+    retryable: true,
+  },
+  pairing_expired: {
+    title: '配对码已过期',
+    detail: '请在桌面上刷新一个新的配对码，再输入这 8 位数字。',
+    retryable: true,
+  },
+  offline: {
+    title: '设备未连接网络',
+    detail: '连上网络后再试；本机专注记录不会因此丢失。',
+    retryable: true,
+  },
+  network_unreachable: {
+    title: '连不上配对服务',
+    detail: '网络可能不稳定，稍后重试即可；不需要重新生成本机配对码。',
+    retryable: true,
+  },
+  authentication_required: {
+    title: '这台设备还没加入同步',
+    detail: '请先用一台已配对的设备批准，或输入电脑上的配对码加入。',
+    retryable: false,
+  },
+  service_unavailable: {
+    title: '配对服务暂时不可用',
+    detail: '云端暂时没有响应，稍后再试；本机数据不受影响。',
+    retryable: true,
+  },
+  waiting_timeout: {
+    title: '桌面还没有完成加入',
+    detail: '已批准，但桌面端没有在限定时间内确认；请保持桌面上的多端同步页面打开，再点重试。',
+    retryable: true,
+  },
+  unknown: {
+    title: '配对没有完成',
+    detail: '请检查电脑上的配对码后重试；如果一直失败，可在电脑上刷新配对码。',
+    retryable: true,
+  },
+};
+
+export const MOBILE_PAIRING_WAIT_MS = 30_000;
+
+export function initialMobilePairingState(): MobilePairingState {
+  return {
+    phase: 'idle',
+    code: '',
+    failure: null,
+    approvedDisplayName: null,
+    expiresAt: null,
+  };
+}
+
+export function presentMobilePairingFailure(error: unknown, online = true): MobilePairingFailure {
+  const rawCode =
+    error instanceof DeviceSyncPairingError
+      ? error.code
+      : isRecord(error) && typeof error.code === 'string'
+        ? error.code
+        : '';
+  const status = error instanceof DeviceSyncPairingError ? error.status : null;
+  let kind: MobilePairingFailureKind;
+  switch (rawCode) {
+    case 'invalid_pairing_code':
+    case 'pairing_failed':
+      kind = 'invalid_pairing_code';
+      break;
+    case 'pairing_expired':
+    case 'pairing_binding_mismatch':
+    case 'pairing_not_approved':
+      kind = 'pairing_expired';
+      break;
+    case 'authentication_failed':
+    case 'authentication_required':
+      kind = 'authentication_required';
+      break;
+    case 'pairing_unavailable':
+    case 'pairing_disabled_pending_e2e':
+    case 'credential_missing':
+    case 'store_corrupt':
+    case 'rate_limited':
+      kind = 'service_unavailable';
+      break;
+    case 'pairing_wait_timeout':
+      kind = 'waiting_timeout';
+      break;
+    case 'network_error':
+    case 'timeout':
+      kind = online ? 'network_unreachable' : 'offline';
+      break;
+    default:
+      if (!online) {
+        kind = 'offline';
+      } else if (status !== null && (status >= 500 || status === 429)) {
+        kind = 'service_unavailable';
+      } else if (isTransportFailure(error)) {
+        kind = 'network_unreachable';
+      } else {
+        kind = 'unknown';
+      }
+  }
+  return { kind, ...MOBILE_PAIRING_FAILURE_COPY[kind] };
+}
+
+export function reduceMobilePairingState(
+  state: MobilePairingState,
+  event: MobilePairingEvent,
+): MobilePairingState {
+  switch (event.type) {
+    case 'edit': {
+      if (state.phase === 'submitting' || state.phase === 'waiting') return state;
+      return {
+        ...state,
+        phase: 'idle',
+        code: normalizeFocusLinkPairingCode(event.code),
+        failure: null,
+        approvedDisplayName: null,
+        expiresAt: null,
+      };
+    }
+    case 'submit': {
+      const code = normalizeFocusLinkPairingCode(event.code);
+      if (!FOCUSLINK_PAIRING_CODE_PATTERN.test(code)) {
+        return {
+          ...state,
+          phase: 'error',
+          code,
+          failure: {
+            kind: 'invalid_pairing_code',
+            ...MOBILE_PAIRING_FAILURE_COPY.invalid_pairing_code,
+          },
+          approvedDisplayName: null,
+          expiresAt: null,
+        };
+      }
+      return {
+        ...state,
+        phase: 'submitting',
+        code,
+        failure: null,
+        approvedDisplayName: null,
+        expiresAt: null,
+      };
+    }
+    case 'approved': {
+      if (state.phase !== 'submitting') return state;
+      return {
+        ...state,
+        phase: 'waiting',
+        failure: null,
+        approvedDisplayName: event.displayName,
+        expiresAt: event.expiresAt,
+      };
+    }
+    case 'confirmed': {
+      if (state.phase !== 'submitting' && state.phase !== 'waiting') return state;
+      return { ...state, phase: 'success', failure: null, expiresAt: null };
+    }
+    case 'fail': {
+      if (state.phase === 'success') return state;
+      return {
+        ...state,
+        phase: 'error',
+        failure: presentMobilePairingFailure(event.error, event.online ?? true),
+        approvedDisplayName: null,
+        expiresAt: null,
+      };
+    }
+    case 'reset':
+      return initialMobilePairingState();
+  }
+}
+
+function isTransportFailure(error: unknown): boolean {
+  if (error instanceof DOMException) return error.name !== 'AbortError';
+  if (!(error instanceof Error)) return false;
+  return /failed to fetch|networkerror|network error|load failed|fetch failed|timed? ?out|网络|无法连接|连接失败|离线/i.test(
+    error.message,
+  );
+}
+
 export async function createDeviceSyncPairingCode(input: {
   endpoint: string;
   token: string;

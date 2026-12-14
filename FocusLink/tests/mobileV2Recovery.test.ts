@@ -16,6 +16,15 @@ import {
   type MobileV2BootstrapCheckpoint,
 } from '../src/mobile/v2Cache';
 import { runMobileSyncV2, validateMobileSyncV2ExchangeRequest } from '../src/mobile/v2Sync';
+import {
+  DEVICE_SYNC_HEALING_CAP_MS,
+  beginDeviceSyncHealing,
+  completeDeviceSyncHealing,
+  deviceSyncHealingDelayMs,
+  failDeviceSyncHealing,
+  parseDeviceSyncHealingStatus,
+  shouldWaitForDeviceSyncHealing,
+} from '../shared/sync/deviceSyncSelfHealing';
 
 const DATABASE_NAME = 'focuslink-mobile-preview';
 const OLD_DEVICE_ID = 'device-olddev1';
@@ -155,7 +164,9 @@ describe('mobile canonical Sync v2 recovery', () => {
     });
   });
 
-  it('rejects an ahead cursor without exchange or legacy fallback', async () => {
+  it('self-heals an ahead cursor instead of wedging sync forever', async () => {
+    // 服务端换过实例或重建过账号时，本地 cursor 会永远超前；以前这里直接失败，
+    // 手机就再也同步不了。契约：丢掉本地游标，从当前 epoch 重新拉一遍。
     await writeMobileV2Bootstrap({
       key: 'syncV2.bootstrap',
       state: 'v2-active',
@@ -174,19 +185,25 @@ describe('mobile canonical Sync v2 recovery', () => {
       vi.fn(async (url: string | URL | Request) => {
         const parsed = new URL(String(url));
         paths.push(parsed.pathname);
-        return json(status(3));
+        if (parsed.pathname === '/sync/v2/status') return json(status(3));
+        return json(page());
       }),
     );
-    await expect(
-      runMobileSyncV2({
-        endpoint: FOCUSLINK_CANONICAL_SYNC_ORIGIN,
-        token: NEW_TOKEN,
-        deviceId: 'ignored',
-      }),
-    ).rejects.toMatchObject({ code: 'cursor_ahead' });
-    expect(paths).toEqual(['/sync/v2/status']);
+    const result = await runMobileSyncV2({
+      endpoint: FOCUSLINK_CANONICAL_SYNC_ORIGIN,
+      token: NEW_TOKEN,
+      deviceId: 'ignored',
+    });
+    expect(result.cursor).toBe('c0');
+    expect(paths).toContain('/sync/v2/status');
+    expect(paths).toContain('/sync/v2/exchange');
+    expect(await readMobileV2Bootstrap()).toMatchObject({
+      state: 'v2-active',
+      cursor: 'c0',
+      boundDeviceId: NEW_DEVICE_ID,
+    });
     expect(await readMobileV2Status(NEW_DEVICE_ID)).toMatchObject({
-      lastErrorCode: 'cursor_ahead',
+      lastErrorCode: null,
     });
   });
 
@@ -456,6 +473,57 @@ describe('mobile canonical Sync v2 recovery', () => {
       lastVerifiedAt: 123,
       lastErrorCode: 'sync_failed',
     });
+  });
+});
+
+describe('shared Sync v2 self-healing state used by desktop and mobile', () => {
+  it('parks throttling and transport failures in bounded backoff', () => {
+    const syncing = beginDeviceSyncHealing(completeDeviceSyncHealing(100), 200);
+    const throttled = failDeviceSyncHealing({
+      previous: syncing,
+      code: 'rate_limited',
+      retryAfterMs: 45_000,
+      now: 1_000,
+    });
+    expect(throttled).toEqual({
+      state: 'backoff',
+      attempt: 1,
+      nextRetryAt: 46_000,
+      lastErrorCode: 'rate_limited',
+      updatedAt: 1_000,
+    });
+    expect(deviceSyncHealingDelayMs(7)).toBe(DEVICE_SYNC_HEALING_CAP_MS);
+    expect(shouldWaitForDeviceSyncHealing(throttled, 45_999)).toBe(true);
+    expect(shouldWaitForDeviceSyncHealing(throttled, 46_000)).toBe(false);
+  });
+
+  it('keeps a rejected credential out of the retry cadence until repair', () => {
+    const repair = failDeviceSyncHealing({
+      previous: beginDeviceSyncHealing(completeDeviceSyncHealing(100), 200),
+      code: 'credential_repair_required',
+      now: 300,
+    });
+    expect(repair).toMatchObject({
+      state: 'needs-repair',
+      attempt: 1,
+      nextRetryAt: null,
+      lastErrorCode: 'credential_repair_required',
+    });
+    expect(shouldWaitForDeviceSyncHealing(repair, 10 * 60_000)).toBe(true);
+    expect(parseDeviceSyncHealingStatus(JSON.parse(JSON.stringify(repair)))).toEqual(repair);
+  });
+
+  it('rejects malformed persisted states instead of inventing a retry', () => {
+    expect(parseDeviceSyncHealingStatus({ state: 'backoff' })).toBeNull();
+    expect(
+      parseDeviceSyncHealingStatus({
+        state: 'backoff',
+        attempt: 1,
+        nextRetryAt: null,
+        lastErrorCode: 'not-a-real-code',
+        updatedAt: 1,
+      }),
+    ).toBeNull();
   });
 });
 

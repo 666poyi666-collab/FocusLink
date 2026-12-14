@@ -9,6 +9,7 @@ import {
   type FocusSetupSheetProps,
 } from '../src/mobile/FocusConsole';
 import { DashboardView } from '../src/mobile/DashboardView';
+import type { MobileDashboardLensView } from '../src/mobile/dashboardModel';
 import { idleLiveFocusSnapshot, type LiveFocusSnapshotLike } from '../src/mobile/runtimeModel';
 import type { CachedBundle } from '../src/mobile/cache';
 import type { SyncedTask } from '../shared/sync/taskSnapshotProtocol';
@@ -132,10 +133,14 @@ describe('mobile stats page answers', () => {
     expect(surface).toContain('整理化学错题');
     expect(surface).toContain('30分钟');
 
-    // 问题二 · 各任务投入多久：构成带 + 排序后的时长行。
-    expect(surface).toContain('任务专注时间构成，整理化学错题 55%，函数复习 45%');
-    expect(surface).toContain('25分钟');
-    expect(surface).toContain('按投入从多到少');
+    // 问题二 · 各任务投入多久：视角栏把任务投入留在折叠区之前，切到「任务」即见构成带与排行。
+    expect(surface).toContain('class="dashboard-lens-bar" role="group" aria-label="统计视角"');
+    expect(surface).toContain('>任务</button>');
+    expect(surface).toContain('>暂停</button>');
+    const taskSurface = renderStats('tasks').split('<details')[0] ?? '';
+    expect(taskSurface).toContain('任务专注时间构成，整理化学错题 55%，函数复习 45%');
+    expect(taskSurface).toContain('25分钟');
+    expect(taskSurface).toContain('按投入从多到少');
 
     // 问题三 · 暂停与空档在哪：损耗/次数/总时长 + 逐段起止 + 百分比构成。
     expect(surface).toContain('暂停损耗');
@@ -148,6 +153,13 @@ describe('mobile stats page answers', () => {
     expect(surface).toContain('专注 46%，暂停 4%，空档 50%');
     // 空档必须解释清楚，不能只给一个数字。
     expect(surface).toContain('两轮专注之间既没计时也没暂停的时间');
+
+    // 暂停视角把次数 / 总时长 / 最长一次与分布条放在同一个面板里。
+    const pauseSurface = renderStats('pauses').split('<details')[0] ?? '';
+    expect(pauseSurface).toContain('暂停分布');
+    expect(pauseSurface).toContain('1 次');
+    expect(pauseSurface).toContain('最长一次');
+    expect(pauseSurface).toContain('class="dashboard-pause-track"');
   });
 
   it('explains an empty surface in one plain sentence and keeps the start entry', () => {
@@ -308,7 +320,7 @@ function snapshotOf(phase: 'idle' | 'running' | 'paused'): LiveFocusSnapshotLike
   };
 }
 
-function renderStats(): string {
+function renderStats(initialLens?: MobileDashboardLensView): string {
   const first = makeSession({
     id: 'session-1',
     title: '函数复习',
@@ -336,6 +348,7 @@ function renderStats(): string {
       cursor: 'cursor-1',
       tasks: [task('函数复习', 'task-1'), task('整理化学错题', 'task-2')],
       referenceNow: now,
+      initialLens,
       onStartFocus: () => undefined,
     }),
   );

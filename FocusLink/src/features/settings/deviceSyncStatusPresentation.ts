@@ -3,7 +3,12 @@ import type {
   DeviceSyncStatus,
   TomatodoBridgeStatus,
 } from '@shared/ipc/api';
-import { managedDeviceStateLabel } from '@shared/deviceRosterPolicy';
+import { managedDeviceKindLabel, managedDeviceStateLabel } from '@shared/deviceRosterPolicy';
+import {
+  describeDeviceSyncHealingWait,
+  parseDeviceSyncHealingStatus,
+  type DeviceSyncHealingStatus,
+} from '@shared/sync/deviceSyncSelfHealing';
 
 export type DeviceSyncErrorKind =
   | 'transport-unavailable'
@@ -11,6 +16,7 @@ export type DeviceSyncErrorKind =
   | 'operation-rejected'
   | 'authentication-failed'
   | 'authorization-failed'
+  | 'credential-repair'
   | 'sync-failed';
 
 export interface DeviceSyncErrorPresentation {
@@ -108,6 +114,17 @@ export function presentDeviceSyncError(
       tone: 'danger',
       title: '最近一次设备授权被拒绝',
       detail: '本机数据已保留；请确认该设备仍在已配对设备列表中。',
+    };
+  }
+
+  // Sync v2 的 401 先尝试一次凭据续期；续期也失败才落到这个码。
+  // 它和「输入过的码校验失败」不是同一件事：这里需要重新配对，不要提示用户重试输入。
+  if (value === 'credential_repair_required') {
+    return {
+      kind: 'credential-repair',
+      tone: 'danger',
+      title: '设备凭据需要重新配对',
+      detail: '本机数据已保留；请用手机重新扫码或输入新的 8 位码完成配对。',
     };
   }
 
@@ -458,4 +475,636 @@ export function presentTomatodoBridgeStatus(
     detail: '未建立经过身份校验的桥接；可检查安装状态后重试',
     tone: 'danger',
   };
+}
+
+/* ─── 跨设备工作台：本机 / 配对 / 设备 / 同步健康 ────────────────────────
+ * 设置页的一屏三栏只读四个事实域：本机是谁、这次配对怎么连、还有哪些设备、
+ * 云端同步现在健康不健康。在线状态只在能证实时才写「在线」：当前设备看实时
+ * 链路，其它设备只按最近活动时间推断，并且把推断依据一起显示出来。
+ */
+
+export type DevicePresenceState = 'online' | 'offline' | 'error';
+
+export interface DevicePresence {
+  state: DevicePresenceState;
+  label: '在线' | '离线' | '异常';
+  /** 结论的依据，直接显示在状态点旁边，避免把推断说成探针结果。 */
+  detail: string;
+}
+
+/** 最近活动在这个窗口内才按在线呈现；超过就只保留「最后活跃」时间。 */
+export const DEVICE_PRESENCE_ONLINE_WINDOW_MS = 5 * 60_000;
+/** 主进程自动同步固定 60 秒一轮，健康条用它把「下一次自动检查」换算成倒计时。 */
+export const DEVICE_SYNC_AUTO_RETRY_INTERVAL_MS = 60_000;
+
+function presentFactPresence(state: DevicePresenceState, detail: string): DevicePresence {
+  return {
+    state,
+    label: state === 'online' ? '在线' : state === 'offline' ? '离线' : '异常',
+    detail,
+  };
+}
+
+export function presentLocalDevicePresence(
+  status: DeviceSyncStatus | null | undefined,
+): DevicePresence {
+  if (!status) return presentFactPresence('offline', '正在读取本机同步状态');
+  if (!status.signedIn) return presentFactPresence('offline', '尚未配对，本机模式可继续使用');
+  if (!status.enabled) return presentFactPresence('offline', '同步已关闭，本机账本仍可读取');
+  if (
+    status.lastError === 'authentication_failed' ||
+    status.lastError === 'authorization_failed' ||
+    status.lastError === 'credential_repair_required'
+  ) {
+    return presentFactPresence('error', '设备凭据需要重新配对');
+  }
+  if (status.liveConnected) return presentFactPresence('online', '实时链路已确认');
+  return presentFactPresence('offline', '实时链路尚未确认；本机计时不受影响');
+}
+
+export function presentManagedDevicePlatform(device: DeviceSyncManagedDevice): string {
+  if (device.platform === 'windows') return 'Windows';
+  if (device.platform === 'android') return 'Android';
+  if (device.platform === 'web') return 'Web';
+  return managedDeviceKindLabel(device.deviceKind);
+}
+
+export function presentManagedDevicePresence(
+  device: DeviceSyncManagedDevice,
+  currentDeviceId: string | null | undefined,
+  status: DeviceSyncStatus | null | undefined,
+  now = Date.now(),
+): DevicePresence {
+  if (device.revokedAt !== null) return presentFactPresence('error', '设备已失效，后续同步已停止');
+  if (device.expiresAt !== null && device.expiresAt <= now) {
+    return presentFactPresence('error', '设备凭据已过期，需要重新配对');
+  }
+  if (currentDeviceId && device.deviceId === currentDeviceId) {
+    return presentLocalDevicePresence(status);
+  }
+  if (
+    typeof device.lastSeenAt === 'number' &&
+    Number.isFinite(device.lastSeenAt) &&
+    device.lastSeenAt > 0 &&
+    now - device.lastSeenAt <= DEVICE_PRESENCE_ONLINE_WINDOW_MS
+  ) {
+    return presentFactPresence('online', '最近 5 分钟内有活动');
+  }
+  return presentFactPresence('offline', '最近 5 分钟内没有活动上报');
+}
+
+export function presentManagedDeviceLastActive(
+  device: DeviceSyncManagedDevice,
+  now = Date.now(),
+): string {
+  if (typeof device.lastSeenAt !== 'number' || !Number.isFinite(device.lastSeenAt)) {
+    return '尚未上报活动';
+  }
+  return `最后活跃 ${presentObservedTime(device.lastSeenAt, now).relative}`;
+}
+
+export interface DeviceSyncHealthObservation {
+  /** 最近一次被渲染层观察到的同步尝试时间；没观察到就保持 null，不凭空计时。 */
+  lastAttemptAt: number | null;
+  /** 自上次成功同步以来，渲染层观察到的连续失败次数。 */
+  consecutiveFailures: number;
+  /** 最近一次参与计数的错误码，用来把重复采样收敛成一次重试。 */
+  failureSignature: string | null;
+  /** 已计入观察的最近成功同步时间，用来检测新的成功并清零。 */
+  lastSuccessAt: number | null;
+  /** 上一次采样时同步是否进行中。 */
+  wasRunning: boolean;
+}
+
+export function createDeviceSyncHealthObservation(): DeviceSyncHealthObservation {
+  return {
+    lastAttemptAt: null,
+    consecutiveFailures: 0,
+    failureSignature: null,
+    lastSuccessAt: null,
+    wasRunning: false,
+  };
+}
+
+/**
+ * 把每次状态采样折叠成健康条要的两个数字：下一次自动检查的锚点、连续失败次数。
+ * lastSyncAt 由主进程在每轮同步成功结束时写入，因此它同时是「最近成功」和
+ * 「上一轮自动同步确实跑过」的证据；running 只用来标记手动/自动尝试的起点。
+ */
+export function observeDeviceSyncHealth(
+  previous: DeviceSyncHealthObservation,
+  status: DeviceSyncStatus | null | undefined,
+  now = Date.now(),
+): DeviceSyncHealthObservation {
+  if (!status) return previous;
+  const successAt =
+    typeof status.lastSyncAt === 'number' &&
+    Number.isFinite(status.lastSyncAt) &&
+    status.lastSyncAt > 0
+      ? status.lastSyncAt
+      : null;
+  if (successAt !== null && successAt !== previous.lastSuccessAt) {
+    return {
+      lastAttemptAt: successAt,
+      consecutiveFailures: 0,
+      failureSignature: null,
+      lastSuccessAt: successAt,
+      wasRunning: status.running,
+    };
+  }
+  if (status.running && !previous.wasRunning) {
+    return { ...previous, lastAttemptAt: now, wasRunning: true };
+  }
+  if (!status.running && previous.wasRunning) {
+    const signature = status.lastError?.trim() || null;
+    return {
+      lastAttemptAt: now,
+      consecutiveFailures: signature
+        ? previous.consecutiveFailures + 1
+        : previous.consecutiveFailures,
+      failureSignature: signature ?? previous.failureSignature,
+      lastSuccessAt: previous.lastSuccessAt,
+      wasRunning: false,
+    };
+  }
+  return previous.wasRunning === status.running
+    ? previous
+    : { ...previous, wasRunning: status.running };
+}
+
+/** 手动点「立即同步」时由界面直接记账，不依赖 5 秒轮询是否恰好撞上 running。 */
+export function recordDeviceSyncAttempt(
+  previous: DeviceSyncHealthObservation,
+  outcome: { at?: number; succeeded: boolean; errorCode?: string | null },
+): DeviceSyncHealthObservation {
+  const at =
+    typeof outcome.at === 'number' && Number.isFinite(outcome.at) ? outcome.at : Date.now();
+  if (outcome.succeeded) {
+    return {
+      ...previous,
+      lastAttemptAt: at,
+      consecutiveFailures: 0,
+      failureSignature: null,
+      wasRunning: false,
+    };
+  }
+  return {
+    ...previous,
+    lastAttemptAt: at,
+    consecutiveFailures: previous.consecutiveFailures + 1,
+    failureSignature: outcome.errorCode?.trim() || previous.failureSignature,
+    wasRunning: false,
+  };
+}
+
+export function formatDeviceSyncCountdown(totalSeconds: number): string {
+  const safe = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+/**
+ * 主进程把自愈状态附加在 deviceSync:status 的运行时 payload 上（api.ts 的类型
+ * 还没有这个可选字段）。这里用共享解析器校验一遍：字段缺失或形状不对就当没有，
+ * 绝不把不可信的 JSON 直接塞进倒计时。
+ */
+export function readDeviceSyncHealing(
+  status: DeviceSyncStatus | null | undefined,
+): DeviceSyncHealingStatus | null {
+  if (!status) return null;
+  const candidate = (status as DeviceSyncStatus & { healing?: unknown }).healing;
+  return parseDeviceSyncHealingStatus(candidate);
+}
+
+export interface DeviceSyncHealthPresentation {
+  lastSuccess: SettingsStatusFact;
+  /** 没有历史失败时为 null；界面显示空的「最近失败」占位，而不是编一个原因。 */
+  failure: SettingsStatusFact | null;
+  nextRetry: SettingsStatusFact;
+  retryCount: SettingsStatusFact;
+}
+
+export function presentDeviceSyncHealth(
+  status: DeviceSyncStatus | null | undefined,
+  observation: DeviceSyncHealthObservation | null | undefined,
+  now = Date.now(),
+): DeviceSyncHealthPresentation {
+  const successObserved = presentObservedTime(status?.lastSyncAt, now);
+  const lastSuccess: SettingsStatusFact = status?.lastSyncAt
+    ? {
+        label: '最近成功',
+        value: successObserved.relative,
+        detail: successObserved.exact ?? '尚无成功同步时间',
+        tone: 'success',
+      }
+    : {
+        label: '最近成功',
+        value: '尚无成功同步',
+        detail: status?.signedIn ? '配对完成后等待第一次账本同步' : '配对后才会产生同步记录',
+        tone: 'neutral',
+      };
+
+  const error = presentDeviceSyncError(status?.lastError, status?.unresolvedConflicts);
+  const failure: SettingsStatusFact | null = error
+    ? {
+        label: '最近失败',
+        value: error.title,
+        detail:
+          error.kind === 'conflict-present'
+            ? `${status?.unresolvedConflicts ?? 0} 条记录存在设备间差异，已安全保留，不会自动覆盖`
+            : (error.detail ?? '同步状态等待确认'),
+        tone: error.tone,
+      }
+    : null;
+
+  const healing = readDeviceSyncHealing(status);
+  const observationAnchor = observation?.lastAttemptAt ?? null;
+  const retryAnchor = observationAnchor ?? status?.lastSyncAt ?? null;
+  const healingWait = healing ? describeDeviceSyncHealingWait(healing, now) : null;
+  let nextRetry: SettingsStatusFact;
+  if (!status) {
+    nextRetry = {
+      label: '下次重试',
+      value: '正在检查',
+      detail: '正在读取自动同步状态',
+      tone: 'neutral',
+    };
+  } else if (!status.signedIn) {
+    nextRetry = {
+      label: '下次重试',
+      value: '配对后开始',
+      detail: '配对后每 60 秒自动检查一次同步',
+      tone: 'neutral',
+    };
+  } else if (!status.enabled) {
+    nextRetry = {
+      label: '下次重试',
+      value: '同步已关闭',
+      detail: '本机记录仍会保留，重新开启后恢复自动检查',
+      tone: 'neutral',
+    };
+  } else if (healing?.state === 'needs-repair') {
+    nextRetry = {
+      label: '下次重试',
+      value: '需要重新配对',
+      detail: healingWait ?? '自动重试已暂停；重新配对后恢复',
+      tone: 'warning',
+    };
+  } else if (status.running || healing?.state === 'syncing') {
+    nextRetry = {
+      label: '下次重试',
+      value: '正在同步',
+      detail: '本轮结束后按退避间隔重新计时',
+      tone: 'neutral',
+    };
+  } else if (!status.autoSync) {
+    nextRetry = {
+      label: '下次重试',
+      value: '自动重试已关闭',
+      detail: '只在点击「立即同步」时尝试',
+      tone: 'neutral',
+    };
+  } else if (healing?.state === 'backoff' && healing.nextRetryAt !== null) {
+    const remainingMs = healing.nextRetryAt - now;
+    nextRetry =
+      remainingMs <= 0
+        ? {
+            label: '下次重试',
+            value: '即将开始',
+            detail: '退避时间已到，下一轮自动同步会立即重试',
+            tone: 'neutral',
+          }
+        : {
+            label: '下次重试',
+            value: formatDeviceSyncCountdown(Math.ceil(remainingMs / 1_000)),
+            detail: healingWait ?? '自动退避等待中',
+            tone: 'neutral',
+          };
+  } else if (retryAnchor === null) {
+    nextRetry = {
+      label: '下次重试',
+      value: '等待首次自动检查',
+      detail: '自动同步每 60 秒检查一次',
+      tone: 'neutral',
+    };
+  } else {
+    const remainingMs = retryAnchor + DEVICE_SYNC_AUTO_RETRY_INTERVAL_MS - now;
+    nextRetry =
+      remainingMs <= 0
+        ? {
+            label: '下次重试',
+            value: '即将开始',
+            detail: '自动同步每 60 秒检查一次',
+            tone: 'neutral',
+          }
+        : {
+            label: '下次重试',
+            value: formatDeviceSyncCountdown(Math.ceil(remainingMs / 1_000)),
+            detail: '自动同步每 60 秒检查一次；从最近一次尝试起算',
+            tone: 'neutral',
+          };
+  }
+
+  // 自愈状态里的 attempt 是主进程的真实连续失败计数；只有旧 payload 没带它时，
+  // 才退回渲染层观察值，并在文案里说明来源。
+  const failures =
+    healing && Number.isSafeInteger(healing.attempt) && healing.attempt >= 0
+      ? healing.attempt
+      : (observation?.consecutiveFailures ?? 0);
+  const safeFailures = Number.isSafeInteger(failures) && failures > 0 ? failures : 0;
+  const retryCount: SettingsStatusFact = {
+    label: '重试次数',
+    value: `${safeFailures} 次`,
+    detail:
+      healing !== null
+        ? safeFailures > 0
+          ? '主进程记录的连续失败次数；成功一轮即归零'
+          : '主进程记录的连续失败次数为 0'
+        : safeFailures > 0
+          ? '自上次成功同步以来本页观察到的连续失败次数'
+          : '自上次成功同步以来尚未观察到失败重试',
+    tone: safeFailures > 0 ? 'warning' : 'neutral',
+  };
+
+  return { lastSuccess, failure, nextRetry, retryCount };
+}
+
+/* ─── 配对二维码：版本 1 · 纠错 M · 数字模式 ──────────────────────────
+ * 8 位配对码只含数字，版本 1 的 16 个数据码字足够放下 41 位数字段，因此不需要
+ * 引入运行期依赖。这里只实现这一条固定路径：手机扫到的就是与界面完全相同的
+ * 8 位码，不额外编码一个并不存在的深层链接。
+ */
+
+const QR_VERSION_SIZE = 21;
+const QR_DATA_CODEWORDS = 16;
+const QR_ECC_CODEWORDS = 10;
+const QR_FORMAT_MASK = 0x5412;
+const QR_POLYNOMIAL = 0x11d;
+
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+{
+  let value = 1;
+  for (let index = 0; index < 255; index += 1) {
+    QR_GF_EXP[index] = value;
+    QR_GF_LOG[value] = index;
+    value <<= 1;
+    if (value & 0x100) value ^= QR_POLYNOMIAL;
+  }
+  for (let index = 255; index < 512; index += 1) {
+    QR_GF_EXP[index] = QR_GF_EXP[index - 255];
+  }
+}
+
+function qrGfMultiply(left: number, right: number): number {
+  if (left === 0 || right === 0) return 0;
+  return QR_GF_EXP[QR_GF_LOG[left] + QR_GF_LOG[right]];
+}
+
+function createQrGeneratorPoly(degree: number): number[] {
+  let poly = [1];
+  for (let index = 0; index < degree; index += 1) {
+    const next = new Array<number>(poly.length + 1).fill(0);
+    for (let term = 0; term < poly.length; term += 1) {
+      next[term] ^= poly[term];
+      next[term + 1] ^= qrGfMultiply(poly[term], QR_GF_EXP[index]);
+    }
+    poly = next;
+  }
+  return poly;
+}
+
+const QR_GENERATOR_POLY = createQrGeneratorPoly(QR_ECC_CODEWORDS);
+
+function createQrEccCodewords(data: readonly number[]): number[] {
+  const remainder = new Array<number>(QR_GENERATOR_POLY.length - 1).fill(0);
+  for (const byte of data) {
+    const factor = byte ^ remainder[0];
+    remainder.shift();
+    remainder.push(0);
+    for (let index = 0; index < remainder.length; index += 1) {
+      remainder[index] ^= qrGfMultiply(QR_GENERATOR_POLY[index + 1], factor);
+    }
+  }
+  return remainder;
+}
+
+function encodeQrNumericCodewords(code: string): number[] {
+  const bits: number[] = [];
+  const pushBits = (value: number, length: number) => {
+    for (let index = length - 1; index >= 0; index -= 1) {
+      bits.push((value >>> index) & 1);
+    }
+  };
+  pushBits(0b0001, 4);
+  pushBits(code.length, 10);
+  for (let index = 0; index < code.length; index += 3) {
+    const group = code.slice(index, index + 3);
+    pushBits(Number(group), group.length === 3 ? 10 : group.length === 2 ? 7 : 4);
+  }
+  const capacity = QR_DATA_CODEWORDS * 8;
+  for (let index = 0; index < 4 && bits.length < capacity; index += 1) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const codewords: number[] = [];
+  for (let index = 0; index < bits.length; index += 8) {
+    let byte = 0;
+    for (let offset = 0; offset < 8; offset += 1) byte = (byte << 1) | bits[index + offset];
+    codewords.push(byte);
+  }
+  const padding = [0xec, 0x11];
+  let paddingIndex = 0;
+  while (codewords.length < QR_DATA_CODEWORDS) {
+    codewords.push(padding[paddingIndex % 2]);
+    paddingIndex += 1;
+  }
+  return codewords;
+}
+
+interface QrCanvas {
+  modules: boolean[][];
+  reserved: boolean[][];
+}
+
+function createQrCanvas(): QrCanvas {
+  const modules = Array.from({ length: QR_VERSION_SIZE }, () =>
+    new Array<boolean>(QR_VERSION_SIZE).fill(false),
+  );
+  const reserved = Array.from({ length: QR_VERSION_SIZE }, () =>
+    new Array<boolean>(QR_VERSION_SIZE).fill(false),
+  );
+  const set = (x: number, y: number, dark: boolean) => {
+    modules[y][x] = dark;
+    reserved[y][x] = true;
+  };
+  const drawFinder = (centerX: number, centerY: number) => {
+    for (let offsetY = -4; offsetY <= 4; offsetY += 1) {
+      for (let offsetX = -4; offsetX <= 4; offsetX += 1) {
+        const x = centerX + offsetX;
+        const y = centerY + offsetY;
+        if (x < 0 || y < 0 || x >= QR_VERSION_SIZE || y >= QR_VERSION_SIZE) continue;
+        const distance = Math.max(Math.abs(offsetX), Math.abs(offsetY));
+        set(x, y, distance !== 2 && distance !== 4);
+      }
+    }
+  };
+  drawFinder(3, 3);
+  drawFinder(QR_VERSION_SIZE - 4, 3);
+  drawFinder(3, QR_VERSION_SIZE - 4);
+  for (let index = 8; index < QR_VERSION_SIZE - 8; index += 1) {
+    set(index, 6, index % 2 === 0);
+    set(6, index, index % 2 === 0);
+  }
+  writeQrFormatBits(modules, reserved, 0);
+  return { modules, reserved };
+}
+
+function writeQrFormatBits(modules: boolean[][], reserved: boolean[][], mask: number): void {
+  // 纠错级别 M 的两位格式位是 00，掩码占低三位。
+  const data = mask;
+  let remainder = data;
+  for (let index = 0; index < 10; index += 1) {
+    remainder = (remainder << 1) ^ ((remainder >>> 9) * 0x537);
+  }
+  const bits = ((data << 10) | remainder) ^ QR_FORMAT_MASK;
+  const set = (x: number, y: number, dark: boolean) => {
+    modules[y][x] = dark;
+    reserved[y][x] = true;
+  };
+  const bit = (index: number) => ((bits >>> index) & 1) !== 0;
+  for (let index = 0; index <= 5; index += 1) set(8, index, bit(index));
+  set(8, 7, bit(6));
+  set(8, 8, bit(7));
+  set(7, 8, bit(8));
+  for (let index = 9; index < 15; index += 1) set(14 - index, 8, bit(index));
+  for (let index = 0; index < 8; index += 1) set(QR_VERSION_SIZE - 1 - index, 8, bit(index));
+  for (let index = 8; index < 15; index += 1) set(8, QR_VERSION_SIZE - 15 + index, bit(index));
+  set(8, QR_VERSION_SIZE - 8, true);
+}
+
+function placeQrCodewords(canvas: QrCanvas, codewords: readonly number[]): void {
+  const totalBits = codewords.length * 8;
+  let bitIndex = 0;
+  for (let right = QR_VERSION_SIZE - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vertical = 0; vertical < QR_VERSION_SIZE; vertical += 1) {
+      for (let offset = 0; offset < 2; offset += 1) {
+        const x = right - offset;
+        const upward = ((right + 1) & 2) === 0;
+        const y = upward ? QR_VERSION_SIZE - 1 - vertical : vertical;
+        if (canvas.reserved[y][x] || bitIndex >= totalBits) continue;
+        canvas.modules[y][x] = ((codewords[bitIndex >>> 3] >>> (7 - (bitIndex & 7))) & 1) !== 0;
+        bitIndex += 1;
+      }
+    }
+  }
+}
+
+function qrMaskInverts(mask: number, x: number, y: number): boolean {
+  switch (mask) {
+    case 0:
+      return (x + y) % 2 === 0;
+    case 1:
+      return y % 2 === 0;
+    case 2:
+      return x % 3 === 0;
+    case 3:
+      return (x + y) % 3 === 0;
+    case 4:
+      return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0;
+    case 5:
+      return ((x * y) % 2) + ((x * y) % 3) === 0;
+    case 6:
+      return (((x * y) % 2) + ((x * y) % 3)) % 2 === 0;
+    default:
+      return (((x + y) % 2) + ((x * y) % 3)) % 2 === 0;
+  }
+}
+
+function qrRunPenalty(line: readonly boolean[]): number {
+  let score = 0;
+  let runLength = 1;
+  for (let index = 1; index < line.length; index += 1) {
+    if (line[index] === line[index - 1]) {
+      runLength += 1;
+      if (runLength === 5) score += 3;
+      else if (runLength > 5) score += 1;
+    } else {
+      runLength = 1;
+    }
+  }
+  return score;
+}
+
+function qrPenaltyScore(modules: boolean[][]): number {
+  let score = 0;
+  for (let index = 0; index < QR_VERSION_SIZE; index += 1) {
+    score += qrRunPenalty(modules[index]);
+    score += qrRunPenalty(modules.map((row) => row[index]));
+  }
+  for (let y = 0; y < QR_VERSION_SIZE - 1; y += 1) {
+    for (let x = 0; x < QR_VERSION_SIZE - 1; x += 1) {
+      const color = modules[y][x];
+      if (
+        modules[y][x + 1] === color &&
+        modules[y + 1][x] === color &&
+        modules[y + 1][x + 1] === color
+      ) {
+        score += 3;
+      }
+    }
+  }
+  const finderLike = [
+    [true, false, true, true, true, false, true, false, false, false, false],
+    [false, false, false, false, true, false, true, true, true, false, true],
+  ];
+  const matchesPattern = (line: readonly boolean[], offset: number, pattern: readonly boolean[]) =>
+    pattern.every((value, index) => line[offset + index] === value);
+  for (let index = 0; index < QR_VERSION_SIZE; index += 1) {
+    const row = modules[index];
+    const column = modules.map((entry) => entry[index]);
+    for (let offset = 0; offset <= QR_VERSION_SIZE - 11; offset += 1) {
+      for (const pattern of finderLike) {
+        if (matchesPattern(row, offset, pattern)) score += 40;
+        if (matchesPattern(column, offset, pattern)) score += 40;
+      }
+    }
+  }
+  return score;
+}
+
+export interface PairingQrMatrix {
+  /** 模块边长（版本 1 固定 21）。 */
+  size: number;
+  /** 选中的掩码（0–7），写进格式信息，越靠前通常越容易被扫描器稳定识别。 */
+  mask: number;
+  /** 行优先；true 表示深色模块。渲染端自行留 4 模块静区。 */
+  modules: boolean[];
+}
+
+export function createPairingQrMatrix(code: string): PairingQrMatrix | null {
+  if (!/^\d{8}$/.test(code)) return null;
+  const dataCodewords = encodeQrNumericCodewords(code);
+  const codewords = [...dataCodewords, ...createQrEccCodewords(dataCodewords)];
+  const base = createQrCanvas();
+  let best: boolean[][] | null = null;
+  let bestMask = 0;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let mask = 0; mask < 8; mask += 1) {
+    const modules = base.modules.map((row) => row.slice());
+    const reserved = base.reserved.map((row) => row.slice());
+    const canvas = { modules, reserved };
+    placeQrCodewords(canvas, codewords);
+    for (let y = 0; y < QR_VERSION_SIZE; y += 1) {
+      for (let x = 0; x < QR_VERSION_SIZE; x += 1) {
+        if (!reserved[y][x] && qrMaskInverts(mask, x, y)) modules[y][x] = !modules[y][x];
+      }
+    }
+    writeQrFormatBits(modules, reserved, mask);
+    const score = qrPenaltyScore(modules);
+    if (score < bestScore) {
+      bestScore = score;
+      bestMask = mask;
+      best = modules;
+    }
+  }
+  return best ? { size: QR_VERSION_SIZE, mask: bestMask, modules: best.flat() } : null;
 }

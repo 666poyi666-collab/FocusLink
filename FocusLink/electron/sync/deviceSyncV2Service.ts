@@ -44,6 +44,7 @@ import {
 } from '../db/index.js';
 import {
   claimV2Outbox,
+  convergeOpenV2ConflictsLocally,
   discardPendingV2MutationsForEntity,
   enqueueV2Mutation,
   hasOpenV2Conflict,
@@ -63,6 +64,7 @@ import {
 import {
   assertDeviceSyncConnectionCurrent,
   getDeviceSyncDataConnection,
+  invalidateDeviceSyncConnection,
   isDeviceSyncConnectionCurrent,
   type DeviceSyncRuntimeConnection,
 } from './deviceSyncService.js';
@@ -70,6 +72,16 @@ import {
   enqueueRemoteWritebackIntents,
   hasRemoteWritebackIntentPair,
 } from './remoteWritebackStore.js';
+import { setDeviceSyncToken } from './deviceSyncCredentials.js';
+import {
+  DeviceSyncCredentialRefreshError,
+  requestDeviceSyncCredentialRefresh,
+} from './deviceSyncCredentialRefresh.js';
+import {
+  beginDeviceSyncHealingRound,
+  completeDeviceSyncHealingRound,
+  failDeviceSyncHealingRound,
+} from './deviceSyncHealingStore.js';
 
 const CHECKPOINT_PREFIX = 'syncV2.desktop.checkpointV2';
 const LAST_SYNC_PREFIX = 'deviceSync.lastSyncAtV2';
@@ -102,14 +114,105 @@ interface LocalEntity {
 export async function runDesktopSyncV2(): Promise<DeviceSyncRunResult | null> {
   const connection = getDeviceSyncDataConnection();
   if (!connection) return null;
+  return runDesktopSyncV2WithHealing(connection, true);
+}
+
+/**
+ * One sync round plus the durable self-healing transitions around it.
+ *
+ * A 401 is not treated as "re-pair now": the caller first tries the existing
+ * device-rotation exchange and only then surfaces needs-repair. The retry is
+ * bounded to one refresh per round, so a refreshed credential that is already
+ * rejected again cannot loop here.
+ */
+async function runDesktopSyncV2WithHealing(
+  connection: DeviceSyncRuntimeConnection,
+  allowCredentialRefresh: boolean,
+): Promise<DeviceSyncRunResult> {
+  beginDeviceSyncHealingRound(connection.scope);
   try {
-    return await runDesktopSyncV2WithConnection(connection);
+    const result = await runDesktopSyncV2WithConnection(connection);
+    completeDeviceSyncHealingRound(connection.scope);
+    return result;
   } catch (error) {
     const safe = safeSyncV2Error(error);
+    // A stale generation means another login/refresh replaced this connection.
+    // Its state must not become the visible status of the new credential.
+    if (safe.code === 'aborted' || !isDeviceSyncConnectionCurrent(connection)) {
+      throw safe;
+    }
+    if (
+      allowCredentialRefresh &&
+      (safe.code === 'authentication_failed' || safe.code === 'credential_repair_required')
+    ) {
+      const refreshed = await refreshDeviceSyncCredential(connection);
+      if (refreshed) {
+        // The old connection scope is retired by the token rotation; leave it
+        // idle so a stale scope can never keep showing a phantom retry.
+        completeDeviceSyncHealingRound(connection.scope);
+        return runDesktopSyncV2WithHealing(refreshed, false);
+      }
+      const repair = failDeviceSyncHealingRound(connection.scope, {
+        code: 'credential_repair_required',
+        now: Date.now(),
+      });
+      setMeta(
+        `${LAST_ERROR_PREFIX}.${connection.scope}`,
+        repair.lastErrorCode ?? 'credential_repair_required',
+      );
+      throw new SyncV2ClientError('credential_repair_required', '设备凭据需要重新配对');
+    }
+    if (safe.code === 'authentication_failed' || safe.code === 'credential_repair_required') {
+      failDeviceSyncHealingRound(connection.scope, {
+        code: 'credential_repair_required',
+        now: Date.now(),
+      });
+      setMeta(`${LAST_ERROR_PREFIX}.${connection.scope}`, 'credential_repair_required');
+      throw new SyncV2ClientError('credential_repair_required', '设备凭据需要重新配对');
+    }
+    failDeviceSyncHealingRound(connection.scope, {
+      code: safe.code,
+      retryAfterMs: safe.retryAfterMs,
+    });
     if (isDeviceSyncConnectionCurrent(connection)) {
       setMeta(`${LAST_ERROR_PREFIX}.${connection.scope}`, safe.code);
     }
     throw safe;
+  }
+}
+
+/**
+ * Exchanges the current device credential through the authority's rotation
+ * route, persists it, invalidates the old generation and returns the rebuilt
+ * connection. Any failure is surfaced as null so the caller can enter
+ * needs-repair exactly once.
+ */
+async function refreshDeviceSyncCredential(
+  connection: DeviceSyncRuntimeConnection,
+): Promise<DeviceSyncRuntimeConnection | null> {
+  try {
+    const refreshed = await requestDeviceSyncCredentialRefresh({
+      endpoint: connection.endpoint,
+      accessToken: connection.accessToken,
+      deviceId: connection.deviceId,
+    });
+    if (!isDeviceSyncConnectionCurrent(connection)) return null;
+    setDeviceSyncToken(refreshed.accessToken);
+    invalidateDeviceSyncConnection();
+    const next = getDeviceSyncDataConnection();
+    if (!next || next.accessToken !== refreshed.accessToken) return null;
+    logger.info('deviceSync', 'device credential renewed before repair');
+    return next;
+  } catch (error) {
+    logger.warn('deviceSync', 'device credential refresh failed', {
+      reason:
+        error instanceof DeviceSyncCredentialRefreshError
+          ? error.reason
+          : error instanceof Error
+            ? error.name
+            : 'unknown',
+    });
+    return null;
   }
 }
 
@@ -118,6 +221,12 @@ async function runDesktopSyncV2WithConnection(
 ): Promise<DeviceSyncRunResult> {
   assertDeviceSyncConnectionCurrent(connection);
   migrateLegacyV2State(connection.scope);
+  // Default conflict policy is local priority, so a prior backlog must not keep
+  // blocking enqueueChangedEntities (it skips entities with an open conflict).
+  const startupConvergence = convergeOpenV2ConflictsLocally(connection.scope);
+  if (startupConvergence.resolvedConflicts > 0 || startupConvergence.supersededOperations > 0) {
+    logger.info('deviceSync', 'local-priority conflicts converged before sync', startupConvergence);
+  }
 
   let checkpoint = readCheckpoint(connection.scope);
   const status = await getEpochStatus(connection);
@@ -176,6 +285,11 @@ async function runDesktopSyncV2WithConnection(
     getDb().transaction(() => enqueueChangedEntities(connection, checkpoint.accountGeneration))();
     checkpoint = await drainPages(connection, checkpoint, result, true);
     assertDeviceSyncConnectionCurrent(connection);
+    // Conflicts created by this round follow the same local-priority policy.
+    const finalConvergence = convergeOpenV2ConflictsLocally(connection.scope);
+    if (finalConvergence.resolvedConflicts > 0 || finalConvergence.supersededOperations > 0) {
+      logger.info('deviceSync', 'local-priority conflicts converged after sync', finalConvergence);
+    }
     const localStatus = readDesktopV2Status(connection.scope);
     result.unresolvedConflicts = localStatus.conflicts;
     setMeta(`${LAST_SYNC_PREFIX}.${connection.scope}`, String(Date.now()));
@@ -365,6 +479,12 @@ function applyRemoteChange(
 ): 'stored' | 'imported' | 'conflict' {
   const existing = readV2EntityState(connection.scope, change.entityType, change.entityId);
   const local = collectLocalEntity(connection.deviceId, change.entityType, change.entityId);
+  if (local?.entityType === 'focus_ledger_v2' && existing?.baseSnapshot) {
+    local.payload = {
+      ...(local.payload as FocusLedgerV2),
+      originDeviceId: (existing.baseSnapshot as FocusLedgerV2).originDeviceId,
+    };
+  }
   const pending = hasPendingV2Mutation(connection.scope, change.entityType, change.entityId);
   if (existing && change.revision < existing.confirmedRevision) {
     writeRemoteV2Conflict(
@@ -533,7 +653,19 @@ function joinV2Bundle(ledger: FocusLedgerV2, metadata: FocusMetadataV2): DeviceS
       createdAt: ledger.startedAt,
       updatedAt: Math.max(metadata.updatedAt, ledger.endedAt),
     },
-    segments: ledger.segments,
+    // 桌面把这些本机字段写进了账本 payload（cloudFocusId 是滴答记录 ID，
+    // tomatodoRecordName 是 PC 本机记录名，都在片段白名单之外）。不在这里剥掉，
+    // 对端一校验就整页放弃，游标会永远停在同一处。
+    segments: Array.isArray(ledger.segments)
+      ? ledger.segments.map((segment) => {
+          // cloudFocusId 与 tomatodoRecordName 都是桌面本机字段，不在跨设备片段
+          // 白名单里。不剥掉的话对端一校验就整页放弃，游标会永远停在同一处。
+          const portable = { ...segment } as Record<string, unknown>;
+          delete portable.cloudFocusId;
+          delete portable.tomatodoRecordName;
+          return portable as unknown as (typeof ledger.segments)[number];
+        })
+      : ledger.segments,
     pauses: ledger.pauses,
   };
 }
@@ -545,6 +677,12 @@ function enqueueChangedEntities(
   for (const entity of collectEntities(connection.deviceId)) {
     if (hasOpenV2Conflict(connection.scope, entity.entityType, entity.entityId)) continue;
     const state = readV2EntityState(connection.scope, entity.entityType, entity.entityId);
+    if (entity.entityType === 'focus_ledger_v2' && state?.baseSnapshot && !state.deleted) {
+      entity.payload = {
+        ...(entity.payload as FocusLedgerV2),
+        originDeviceId: (state.baseSnapshot as FocusLedgerV2).originDeviceId,
+      };
+    }
     const fingerprint = fingerprintDeviceSyncValue({ deleted: false, payload: entity.payload });
     if (state?.confirmedFingerprint === fingerprint) continue;
 
@@ -554,24 +692,31 @@ function enqueueChangedEntities(
         before: state.confirmedFingerprint,
         after: fingerprint,
       })}`;
-      const payload: FocusLedgerCorrectionV2 = {
-        correctionId,
-        sessionId: entity.entityId,
-        baseLedgerRevision: state.confirmedRevision,
-        before: state.baseSnapshot as FocusLedgerV2,
-        after: entity.payload as FocusLedgerV2,
-        reason: 'local_ledger_changed_after_sync',
-        // A correction is an immutable logical record. Reusing its stable end
-        // timestamp keeps retries byte-identical across automatic sync rounds.
-        createdAt: (entity.payload as FocusLedgerV2).endedAt,
-        createdByDeviceId: connection.deviceId,
-      };
       const confirmedCorrection = readV2EntityState(
         connection.scope,
         'focus_ledger_correction_v2',
         correctionId,
       );
       if (confirmedCorrection && !confirmedCorrection.deleted) continue;
+      if (hasPendingV2Mutation(connection.scope, 'focus_ledger_correction_v2', correctionId))
+        continue;
+
+      const before = state.baseSnapshot as FocusLedgerV2;
+      const after = entity.payload as FocusLedgerV2;
+      const segmentRemoved = after.segments.length < before.segments.length;
+      const updatedAt = getSession(entity.entityId)?.updatedAt ?? after.endedAt;
+      const payload: FocusLedgerCorrectionV2 = {
+        correctionId,
+        sessionId: entity.entityId,
+        baseLedgerRevision: state.confirmedRevision,
+        before,
+        after,
+        reason: segmentRemoved ? 'focus_segment_deleted' : 'local_ledger_changed_after_sync',
+        // Successive removals from one session share its end time. Use the committed edit time
+        // so the existing correction projection selects the most recent change.
+        createdAt: segmentRemoved ? Math.max(updatedAt, after.endedAt + 1) : after.endedAt,
+        createdByDeviceId: connection.deviceId,
+      };
       enqueueV2Mutation(connection.scope, {
         opId: `v2-${fingerprintDeviceSyncValue({ connection: connection.scope, payload })}`,
         entityType: 'focus_ledger_correction_v2',
@@ -687,16 +832,24 @@ async function requestJson(
       signal: controller.signal,
     });
     const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().startsWith('application/json')) {
-      throw new SyncV2ClientError('contract_error');
-    }
-    const value = await readDeviceSyncJsonResponse(response, SYNC_V2_MAX_RESPONSE_BYTES);
     if (!response.ok) {
       if (response.status === 401) throw new SyncV2ClientError('authentication_failed');
       if (response.status === 403) throw new SyncV2ClientError('authorization_failed');
+      // 429 and 5xx are backpressure, not a broken contract. Keeping them
+      // distinguishable is what lets the retry state machine back off instead
+      // of parking the device in needs-repair forever.
+      if (response.status === 429) {
+        throw new SyncV2ClientError('rate_limited', undefined, [], readRetryAfterMs(response));
+      }
+      if (response.status >= 500) {
+        throw new SyncV2ClientError('server_error', undefined, [], readRetryAfterMs(response));
+      }
       throw new SyncV2ClientError('contract_error');
     }
-    return value;
+    if (!contentType.toLowerCase().startsWith('application/json')) {
+      throw new SyncV2ClientError('contract_error');
+    }
+    return await readDeviceSyncJsonResponse(response, SYNC_V2_MAX_RESPONSE_BYTES);
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new SyncV2ClientError('timeout');
@@ -705,6 +858,19 @@ async function requestJson(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * Reads the server's `Retry-After` wait hint in milliseconds. Only the
+ * delta-seconds form is honoured; an HTTP-date or garbage value is ignored so a
+ * malformed header cannot pin the device.
+ */
+function readRetryAfterMs(response: Response): number | null {
+  const raw = response.headers.get('retry-after');
+  if (raw === null) return null;
+  const seconds = Number(raw.trim());
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.min(300_000, Math.max(1_000, Math.round(seconds * 1_000)));
 }
 
 function assertResponseMatchesRequest(

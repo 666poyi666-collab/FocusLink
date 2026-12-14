@@ -3,6 +3,7 @@ export const DEVICE_SYNC_STATUS_ERROR_CODES = [
   'authorization_failed',
   'conflict_present',
   'contract_error',
+  'credential_repair_required',
   'cursor_ahead',
   'invalid_exchange_request',
   'network_error',

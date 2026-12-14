@@ -1,21 +1,25 @@
-/* 移动统计页 3.0：一张纸的英雄区 + 竖向今日时间轴 + 7 行周趋势 + 默认收起的更多。
+/* 移动统计页 3.0：范围条两段式 + 今日英雄区 + 每日横向条 + 默认收起的更多 + 底部自定义 sheet。
    加载顺序在 mobile.css 之后，因此统一用 html[data-runtime='mobile-focus'] .dashboard-view 前缀
-   覆盖旧 dashboard 规则；颜色只使用 --m-bg / --m-surface / --m-border / --m-accent。 */
+   覆盖旧 dashboard 规则；颜色只使用 --m-bg / --m-surface / --m-border / --m-accent。
+   字号阶梯：页面标题 22 / 大数字 40–56 / 小节标题 15 / 标签 12 / 正文 14；日期输入按输入框契约保持 16。 */
 
 html[data-runtime='mobile-focus'] .dashboard-view {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
   padding: 0 0 16px;
 }
 
-/* 范围条：唯一 sticky 元素，整条高度控制在 44px。 */
+/* ---------- 范围条：右侧单日固定，左侧长范围横滑 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar {
   position: sticky;
   top: 0;
   z-index: 6;
-  padding: 0;
+  min-width: 0;
   margin: 0;
+  padding: 0;
   background: var(--m-bg);
 }
 
@@ -30,18 +34,32 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar::after {
   pointer-events: none;
 }
 
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 16px 0;
+}
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar .dashboard-tabs {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
   margin: 0;
   padding: 0;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-  -webkit-mask-image: none;
-  mask-image: none;
+  /* 横滑组永远装不下五个范围：右缘用 16px 渐隐代替硬切，
+     否则“近 30 天”会被分隔线拦腰截断，看起来像坏掉。 */
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+  padding-right: 8px;
+  scroll-padding-right: 8px;
 }
 
 html[data-runtime='mobile-focus']
@@ -51,89 +69,151 @@ html[data-runtime='mobile-focus']
   display: none;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button {
+/* 左侧长范围：选中态是文字 + 下划线，不是胶囊。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar .dashboard-tabs > button {
+  position: relative;
+  display: inline-flex;
   flex: 0 0 auto;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 999px;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--m-muted);
+  font-family: var(--font-ui);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button::after {
-  display: none;
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-range-bar
+  .dashboard-tabs
+  > button::after {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--m-accent);
+  content: '';
+  opacity: 0;
+  transition: none;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button.is-active {
-  border-color: var(--m-accent);
-  background: var(--m-surface);
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-range-bar
+  .dashboard-tabs
+  > button.is-active,
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-range-bar
+  .dashboard-tabs
+  > button[aria-pressed='true'] {
   color: var(--m-accent);
-  font-weight: 700;
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-range-bar
+  .dashboard-tabs
+  > button.is-active::after,
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-range-bar
+  .dashboard-tabs
+  > button[aria-pressed='true']::after {
+  opacity: 1;
+}
+
+/* 静默层会把所有移动 transition 压到 1ms；范围选中态按设计保留 120ms，
+   但 reduced-motion 下仍由静默层的 1ms 接管。 */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-bar .dashboard-tabs > button,
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned > button {
+    transition:
+      color 120ms ease,
+      background-color 120ms ease !important;
+  }
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range-trigger svg {
-  width: 14px;
-  height: 14px;
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range {
+/* 右侧单日：今天最宽、选中时主色填充；昨天紧邻其左。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  flex: 0 0 auto;
+  align-items: center;
   gap: 8px;
-  padding: 0 0 2px;
+  padding-left: 8px;
+  /* 不再画竖向分隔线：横滑组的右缘本来就会被截断，
+     一条硬线会把“还能往右滑”读成“这里断掉了”。 */
+  border-left: 0;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range label {
-  display: flex;
-  flex: 1 1 128px;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  font-size: 11px;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned > button {
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
   color: var(--m-muted);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range input {
-  width: 100%;
-  min-height: 44px;
-  border: 1px solid var(--m-border);
-  border-radius: 10px;
-  background: var(--m-surface);
-  color: var(--m-text);
-  font: inherit;
-  font-size: 12px;
-  padding: 0 8px;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned > button:first-child {
+  min-width: 56px;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range > i {
-  padding-bottom: 13px;
-  font-size: 11px;
-  font-style: normal;
-  color: var(--m-muted);
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned > button:last-child {
+  min-width: 84px;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-range > p[role='alert'] {
-  flex: 1 1 100%;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-pinned > button.is-active {
+  background: var(--m-accent);
+  color: var(--m-accent-fg);
+  font-weight: 700;
+}
+
+/* 数据截至时间常驻在范围条下方：切范围不会让它消失。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-freshness {
   margin: 0;
-  font-size: 11px;
-  color: var(--m-text);
+  padding: 8px 16px;
+  color: var(--m-text-tertiary);
+  font-size: 12px;
+  line-height: 16px;
 }
 
-/* 英雄区：不要卡片边框，像一张铺开的纸。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-freshness.has-local {
+  color: var(--m-accent);
+}
+
+/* ---------- 英雄区：一张纸，不套卡片边框 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-v3 {
-  padding: 14px 16px 12px;
+  padding: 16px;
   border: 0;
   border-radius: 16px;
   background: var(--m-surface);
@@ -144,91 +224,60 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-main {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-copy {
+  max-width: 100%;
   min-width: 0;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-eyebrow {
   margin: 0;
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   letter-spacing: 0.08em;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-value {
   display: block;
-  margin-top: 2px;
+  max-width: 100%;
+  margin-top: 8px;
   color: var(--m-text);
   font-size: clamp(40px, 13vw, 56px);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
 }
 
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-value[data-density='medium'] {
+  font-size: clamp(40px, 11vw, 48px);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-value[data-density='long'] {
+  font-size: 40px;
+  /* 极端长时长在 360px 上宁可换行，也不越过容器；392px 正常仍是一行。 */
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-local-line {
-  margin: 5px 0 0;
+  margin: 8px 0 0;
   color: var(--m-muted);
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring {
-  position: relative;
-  display: grid;
-  flex: 0 0 64px;
-  place-items: center;
-  width: 64px;
-  height: 64px;
-  color: var(--m-accent);
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring-svg {
-  position: absolute;
-  inset: 0;
-  width: 64px;
-  height: 64px;
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring-track {
-  stroke: var(--m-border);
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring-value {
-  stroke: currentColor;
-  stroke-linecap: round;
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring-label {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0;
-  color: var(--m-muted);
-  font-size: 9px;
-  line-height: 11px;
-}
-
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ring-label strong {
-  color: var(--m-text);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  line-height: 13px;
-}
-
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  margin: 10px 0 0;
-  padding-top: 10px;
+  margin: 16px 0 0;
+  padding-top: 16px;
   border-top: 1px solid var(--m-border);
 }
 
@@ -238,47 +287,46 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-metrics div {
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-metrics dt {
   color: var(--m-muted);
-  font-size: 10px;
-  line-height: 14px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-metrics dd {
-  margin: 2px 0 0;
-  overflow: hidden;
+  margin: 8px 0 0;
   color: var(--m-text);
-  font-size: 12px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  line-height: 16px;
-  text-overflow: ellipsis;
+  line-height: 20px;
   white-space: nowrap;
 }
 
-/* 今日时间轴：56px 时间列、中间圆点竖线、右侧任务与右对齐时长。 */
+/* ---------- 今日时间轴 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-today-timeline,
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week {
-  padding: 10px 12px;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pauses,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare {
+  padding: 16px;
   border: 1px solid var(--m-border);
   border-radius: 16px;
   background: var(--m-surface);
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-list {
-  max-height: 264px;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   list-style: none;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-row {
   display: grid;
-  grid-template-columns: 56px 12px minmax(0, 1fr) auto;
+  grid-template-columns: 80px 12px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0;
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 0;
   border-top: 1px solid var(--m-border);
 }
 
@@ -287,19 +335,17 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-row:first-
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-time {
-  overflow: hidden;
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-marker {
   position: relative;
   align-self: stretch;
-  min-height: 44px;
+  min-height: 48px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-marker::before {
@@ -326,30 +372,53 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-marker::af
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-copy {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-copy strong {
-  overflow: hidden;
   min-width: 0;
   color: var(--m-text);
-  font-size: 13px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-sync {
-  flex: 0 0 auto;
-  padding: 0 4px;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-sync,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-crossday {
+  align-self: flex-start;
+  padding: 0 6px;
   border: 1px solid var(--m-border);
   border-radius: 5px;
   color: var(--m-text);
-  font-size: 9px;
-  line-height: 14px;
+  font-size: 12px;
+  line-height: 18px;
   white-space: nowrap;
+}
+
+/* 跨天角标：只标边界，不改变当天交集时长。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-crossday {
+  border-color: var(--m-accent);
+  color: var(--m-accent);
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-full {
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-sync[data-sync='pending'],
@@ -370,7 +439,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-sync[data-
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-duration {
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   text-align: right;
@@ -378,8 +447,8 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-duration {
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-more {
-  margin: 2px 0 0;
-  padding-top: 4px;
+  margin: 8px 0 0;
+  padding-top: 8px;
   border-top: 1px solid var(--m-border);
   color: var(--m-muted);
   font-size: 12px;
@@ -388,101 +457,111 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-more {
   text-align: center;
 }
 
-/* 近 7 天：7 列竖向柱，空日只保留 2px 基线。 */
+/* ---------- 每日专注：一天一行横向条，文字绝不截断 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week {
-  padding: 8px 12px;
+  padding: 16px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week .dashboard-v2-heading {
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-list {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-column {
-  display: flex;
-  flex-direction: column;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 3px;
-  min-width: 0;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 0;
+  border-top: 1px solid var(--m-border);
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-bar-track {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-row:first-child {
+  border-top: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-day {
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-track {
+  display: block;
   width: 100%;
-  height: 72px;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--m-border);
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-bar {
   display: block;
-  width: 100%;
-  max-width: 18px;
-  min-height: 2px;
-  border-radius: 4px 4px 2px 2px;
+  height: 100%;
+  border-radius: 5px;
   background: var(--m-border);
 }
 
-html[data-runtime='mobile-focus']
-  .dashboard-view
-  .dashboard-week-column.has-data
-  .dashboard-week-bar {
-  background: color-mix(in srgb, var(--m-accent) 28%, var(--m-border));
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-row.has-data .dashboard-week-bar {
+  min-width: 2px;
+  /* 非今天用中性条：强调色只留给今天，范围里其余日子不争视觉焦点。 */
+  background: var(--m-muted);
 }
 
-html[data-runtime='mobile-focus']
-  .dashboard-view
-  .dashboard-week-column.is-today
-  .dashboard-week-bar {
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-row.is-today .dashboard-week-bar {
   background: var(--m-accent);
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-day {
-  overflow: hidden;
-  max-width: 100%;
-  color: var(--m-muted);
-  font-size: 11px;
-  line-height: 14px;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-duration {
-  overflow: hidden;
-  max-width: 100%;
   color: var(--m-muted);
-  font-size: 9px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
-  line-height: 12px;
-  text-align: center;
-  text-overflow: ellipsis;
+  line-height: 20px;
+  text-align: right;
   white-space: nowrap;
 }
 
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-row.is-today .dashboard-week-day,
 html[data-runtime='mobile-focus']
   .dashboard-view
-  .dashboard-week-column.is-today
-  .dashboard-week-day,
-html[data-runtime='mobile-focus']
-  .dashboard-view
-  .dashboard-week-column.is-today
+  .dashboard-week-row.is-today
   .dashboard-week-duration {
   color: var(--m-text);
   font-weight: 700;
 }
 
-/* 「更多」折叠：默认只露按钮和三行摘要。 */
+/* ---------- 任务构成：单日与区间共用一张卡 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-task-composition {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--m-border);
+  border-radius: 16px;
+  background: var(--m-surface);
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-task-composition
+  .dashboard-v2-heading {
+  margin-bottom: 8px;
+}
+
+/* ---------- 「更多」折叠 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold {
-  padding: 0 12px;
+  padding: 16px;
   border: 1px solid var(--m-border);
   border-radius: 16px;
   background: var(--m-surface);
@@ -494,24 +573,25 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-toggle {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--m-text);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   text-align: left;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-toggle-hint {
-  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--m-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
-  line-height: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 18px;
+  text-align: right;
+  white-space: normal;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-summary {
@@ -527,32 +607,34 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-summary div {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--m-border);
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-summary dt {
+  flex: 0 0 auto;
   color: var(--m-muted);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 20px;
   white-space: nowrap;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-summary dd {
-  overflow: hidden;
+  min-width: 0;
   margin: 0;
   color: var(--m-text);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
   text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-panel {
-  padding: 4px 0 8px;
+  padding: 8px 0;
   border-top: 1px solid var(--m-border);
 }
+
+/* ---------- 分区与小节标题 ---------- */
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection {
   padding: 8px 0;
@@ -566,8 +648,8 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection:first-ch
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection .dashboard-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin: 6px 0;
+  gap: 8px;
+  margin: 8px 0;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection .dashboard-summary-item {
@@ -584,9 +666,9 @@ html[data-runtime='mobile-focus']
   strong {
   display: block;
   color: var(--m-text);
-  font-size: 13px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 html[data-runtime='mobile-focus']
@@ -595,15 +677,15 @@ html[data-runtime='mobile-focus']
   .dashboard-summary-item
   span {
   color: var(--m-muted);
-  font-size: 10px;
-  line-height: 14px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection .dashboard-ledger-caption {
   margin: 4px 0 0;
   color: var(--m-muted);
-  font-size: 10px;
-  line-height: 15px;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection .analytics-heading {
@@ -616,13 +698,14 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-subsection.dashboar
   background: transparent;
 }
 
-/* 摘要标题：kicker 宣示分组，右侧 detail 一句给结论。 */
+/* 摘要标题：kicker 宣示分组，右侧 detail 一句给结论；detail 允许换行，不截断。 */
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
   margin: 0 0 6px;
+  min-width: 0;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-main {
@@ -632,70 +715,114 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-main {
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-kicker {
   display: block;
   color: var(--m-accent);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.04em;
-  line-height: 14px;
+  line-height: 16px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading h3 {
   margin: 0;
   color: var(--m-text);
   font-size: 15px;
+  letter-spacing: 0;
   line-height: 20px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-heading-detail {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--m-muted);
-  font-size: 10px;
-  line-height: 14px;
-  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: right;
+  white-space: normal;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-inline-empty {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  min-height: 40px;
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 16px;
   border: 1px dashed var(--m-border);
   border-radius: 10px;
   color: var(--m-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 20px;
 }
 
-/* 空态：标题、说明、主按钮，和任务页保持一致。 */
+/* ---------- 空态 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty {
-  padding: 28px 18px;
+  padding: 24px 16px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--m-surface);
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-empty-title {
   margin: 0;
   color: var(--m-text);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 22px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-empty-hint {
-  margin: 6px 0 16px;
+  margin: 8px 0 16px;
   color: var(--m-muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .m-button-primary {
+  min-height: 48px;
+}
+
+/* ---------- 任务投入与空档：正文 14 / 标签 12 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-task-allocation-row > strong {
+  min-width: 0;
+  overflow: visible;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-task-allocation-row > span,
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-task-allocation-row > small {
   font-size: 12px;
   line-height: 18px;
 }
 
-html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .m-button-primary {
-  min-height: 46px;
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-gap-ledger time,
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-gap-ledger > ol > li > strong {
+  font-size: 12px;
+  line-height: 16px;
 }
 
-/* 逐条账本放在最后，只作为原始明细入口。 */
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-gap-ledger > p {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-pause-cost-legend > li {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .mobile-pause-cost-legend > li > strong {
+  font-size: 14px;
+  line-height: 18px;
+}
+
+/* ---------- 逐条账本入口 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer {
-  padding: 4px 0 0;
+  padding: 8px 0 0;
   border-top: 1px solid var(--m-border);
 }
 
@@ -704,11 +831,11 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-summary {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 44px;
+  min-height: 48px;
   color: var(--m-muted);
   cursor: pointer;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 15px;
+  line-height: 20px;
   list-style: none;
 }
 
@@ -721,8 +848,9 @@ html[data-runtime='mobile-focus']
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-summary-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--m-muted);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -741,10 +869,12 @@ html[data-runtime='mobile-focus']
   transform: rotate(180deg);
 }
 
+/* ---------- 骨架 ---------- */
+
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-skeleton i {
@@ -764,7 +894,874 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-skeleton i:nth-chil
     font-size: 40px;
   }
 
-  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-week-duration {
-    font-size: 8px;
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-range-row {
+    padding-right: 16px;
+    padding-left: 16px;
   }
+}
+
+/* v1.12.2：空态里的「立即同步」与「开始专注」并排成两条等高按钮。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .dashboard-sync-now {
+  margin-top: 16px;
+  width: 100%;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-v2-empty
+  .dashboard-sync-now
+  + .m-button-primary {
+  margin-top: 8px;
+  width: 100%;
+}
+
+/* ---------- 自定义范围 sheet ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-scrim {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--fl-edge-top) - 24px);
+  padding: 0;
+  overflow: hidden;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border-bottom: 1px solid var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-heading {
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-kicker {
+  display: block;
+  color: var(--m-accent);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-head h2 {
+  margin: 8px 0 0;
+  color: var(--m-text);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--m-muted);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-label {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-quick {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-quick > button {
+  min-height: 48px;
+  padding: 0 4px;
+  border: 1px solid var(--m-border);
+  border-radius: 12px;
+  background: var(--m-surface);
+  color: var(--m-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-quick > button.is-active {
+  border-color: var(--m-accent);
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-dates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-dates label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-dates input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--m-border);
+  border-radius: 12px;
+  background: var(--m-surface);
+  color: var(--m-text);
+  font-family: var(--font-number);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-dates > i {
+  padding-bottom: 14px;
+  color: var(--m-muted);
+  font-size: 12px;
+  font-style: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-summary {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-summary.is-invalid {
+  color: var(--m-pause);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 16px 16px calc(var(--fl-edge-bottom) + 16px);
+  border-top: 1px solid var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-custom-sheet-actions > button {
+  width: 100%;
+}
+
+/* 统计页标题由外壳渲染；只在本页把 28px 收到阶梯里的 22px。 */
+html[data-runtime='mobile-focus'] .mobile-shell.view-history .mobile-topbar .brand-title-line h1 {
+  font-size: 22px;
+  line-height: 28px;
+}
+/* ---------- 计算值收口：旧 mobile.css 同特指度规则会压过本层，这里用更高特指度补回 ---------- */
+
+/* 摘要 detail 是 .analytics-heading > span，旧层同特指度 13px；加一层父类提权。 */
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-v2-heading
+  .dashboard-v2-heading-detail {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* 任务投入与空档明细在折叠区内，旧层同特指度 13/16px。 */
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-task-allocation-row
+  > strong {
+  overflow: visible;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-task-allocation-row
+  > span,
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-task-allocation-row
+  > small {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-panel .mobile-gap-ledger time,
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-gap-ledger
+  > ol
+  > li
+  > strong {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-fold-panel .mobile-gap-ledger > p {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-pause-cost-legend
+  > li {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-pause-cost-legend
+  > li
+  > strong {
+  font-size: 14px;
+  line-height: 18px;
+}
+
+/* 空态标题与说明：旧层 .dashboard-empty > p 会压回 13px。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .dashboard-empty-title {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-v2-empty .dashboard-empty-hint {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* 逐条账本是统计页最后一段，抽屉内也只允许 12/14/15 三档，且长标题换行不截断。 */
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .ledger-section
+  .section-heading
+  > h2 {
+  font-size: 15px;
+  letter-spacing: 0;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .ledger-section
+  .section-heading
+  > span {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .summary-metric > span {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .summary-metric
+  > strong {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .ledger-day-heading > h3,
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .ledger-day-heading
+  > span {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .session-main > strong {
+  overflow: visible;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .session-main > small {
+  overflow: visible;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .session-duration
+  > strong {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .session-duration
+  > small {
+  overflow: visible;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .ledger-footer {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .ledger-footer > strong {
+  overflow: visible;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .detail-metric > strong {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-ledger-drawer
+  .timeline-title
+  > strong {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .timeline-title > small {
+  overflow: visible;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .timeline-link,
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .timeline-duration {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .timeline-empty {
+  font-size: 14px;
+  line-height: 20px;
+}
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-fold-panel
+  .mobile-pause-cost-legend
+  > li
+  > span {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-drawer .ledger-footer > span {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- 视角栏：概览与热力常驻，只有中间区块切视角 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  margin: 12px 0 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-comparison > span {
+  color: var(--m-text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero-comparison > small {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--m-surface-2);
+  color: var(--m-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-hero-comparison[data-tone='up']
+  > small {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-hero-comparison[data-tone='down']
+  > small {
+  background: var(--m-pause-soft);
+  color: var(--m-pause);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap {
+  padding: 16px;
+  border: 1px solid var(--m-border);
+  border-radius: 16px;
+  background: var(--m-surface);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-head h3 {
+  margin: 0;
+  color: var(--m-text);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-streak {
+  min-width: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: right;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-row {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 12px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell[data-level='0'] {
+  background: var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell[data-level='1'] {
+  opacity: 0.28;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell[data-level='2'] {
+  opacity: 0.5;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell[data-level='3'] {
+  opacity: 0.72;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-heatmap-cell[data-in-range='false'] {
+  opacity: 0.45;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-bar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-bar > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 4px;
+  border: 1px solid var(--m-border);
+  border-radius: 12px;
+  background: var(--m-surface);
+  color: var(--m-muted);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-bar > button.is-active {
+  border-color: var(--m-accent);
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-bar > button {
+    transition:
+      color 120ms ease,
+      background-color 120ms ease;
+  }
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-panel {
+  min-width: 0;
+}
+/* 固定视口高度：切视角只换里面那张卡，页面上的概览/热力/更多都不重排。 */
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-body {
+  display: flex;
+  flex-direction: column;
+  height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-fade {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 100%;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-fade > section {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-fade {
+    animation: dashboard-lens-fade-in 120ms ease-out;
+  }
+}
+
+@keyframes dashboard-lens-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-runtime='mobile-focus'] .dashboard-view .dashboard-lens-fade {
+    animation: none;
+  }
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-day {
+  padding: 8px 0 4px;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+  list-style: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-timeline-day:first-child {
+  padding-top: 0;
+}
+
+/* ---------- 小时视角：24 根细柱，当前小时用强调色 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly-chart {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 2px;
+  height: 160px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly-column {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly-bar {
+  display: block;
+  width: 8px;
+  max-width: 100%;
+  min-height: 2px;
+  margin: 0 auto;
+  border-radius: 5px;
+  background: var(--m-muted);
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-hourly-column.is-current
+  .dashboard-hourly-bar {
+  background: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 8px;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hourly-caption {
+  margin: 8px 0 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- 暂停视角：次数 / 总时长 / 最长一次 + 分布条 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-metrics div {
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-metrics dt {
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-metrics dd {
+  margin: 8px 0 0;
+  color: var(--m-text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-track {
+  position: relative;
+  height: 10px;
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 5px;
+  background: var(--m-pause);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-caption {
+  margin: 8px 0 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-list time {
+  min-width: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-pause-list span {
+  flex: 0 0 auto;
+  color: var(--m-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+/* ---------- 对比视角：与紧邻的等长区间比较 ---------- */
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-delta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-delta strong {
+  color: var(--m-accent);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-compare-delta[data-tone='down']
+  strong {
+  color: var(--m-pause);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-delta span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-top: 12px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-label {
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-track {
+  display: block;
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--m-border);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-track i {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+  background: var(--m-muted);
+}
+
+html[data-runtime='mobile-focus']
+  .dashboard-view
+  .dashboard-compare-row.is-current
+  .dashboard-compare-track
+  i {
+  background: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-row strong {
+  color: var(--m-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: right;
+}
+
+html[data-runtime='mobile-focus'] .dashboard-view .dashboard-compare-caption {
+  margin: 12px 0 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 16px;
 }

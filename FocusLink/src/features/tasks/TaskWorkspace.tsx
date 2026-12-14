@@ -1002,6 +1002,27 @@ export function TaskWorkspace() {
   ]);
 
   // Mutations
+  /* 正在提交的任务 id（v1.12.2 交互迭代）。
+     原实现每个变更都是「乐观改本地 → await IPC」，但没有任何在途保护：
+     连点两下勾选会发出两次互相矛盾的请求，第二次回来时本地已经是第三种状态；
+     失败时也只有勾选走 `refresh(true)` 全量重取，标题/子任务/删除失败**完全不回滚** ——
+     用户看到的是「我明明改了，怎么又变回去了」或者「删掉了但它还在」。
+     现在：① 每个变更登记在途 id，在途期间同一 id 的重复操作直接忽略；
+           ② 每个变更失败时按快照精确回滚，不再靠全量刷新。 */
+  const pendingTaskIds = useRef<Set<string>>(new Set());
+  const [, forcePendingRender] = useState(0);
+  const beginTaskOp = useCallback((taskId: string): boolean => {
+    if (pendingTaskIds.current.has(taskId)) return false;
+    pendingTaskIds.current.add(taskId);
+    forcePendingRender((value) => value + 1);
+    return true;
+  }, []);
+  const endTaskOp = useCallback((taskId: string) => {
+    pendingTaskIds.current.delete(taskId);
+    forcePendingRender((value) => value + 1);
+  }, []);
+  const isTaskPending = useCallback((taskId: string) => pendingTaskIds.current.has(taskId), []);
+
   const handleToggleTaskDone = async (task: Task, event?: React.MouseEvent) => {
     if (event) {
       event.stopPropagation();
@@ -1012,6 +1033,8 @@ export function TaskWorkspace() {
         fireConfettiSparks(cx, cy);
       }
     }
+    // 在途保护：同一条任务的上一次勾选还没回来时，忽略这次点击。
+    if (!beginTaskOp(task.id)) return;
     const nextDone = !task.isCompleted;
     playCheckChime(nextDone, sound);
 
@@ -1026,8 +1049,14 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.setCompleted(task, nextDone);
     } catch (e) {
       console.error('Failed to set completed', e);
+      // 精确回滚到这次操作之前的值。旧实现走 refresh(true) 整表重取：
+      // 一来一回之间列表会整体闪一次，用户分不清是失败还是刷新。
+      setTasks((prev) =>
+        prev.map((t) => (t.id === task.id ? { ...t, isCompleted: task.isCompleted } : t)),
+      );
       addToast('操作失败，已还原', 'error');
-      void refresh(true);
+    } finally {
+      endTaskOp(task.id);
     }
   };
 
@@ -1035,11 +1064,19 @@ export function TaskWorkspace() {
     const trimmed = newTitle.trim();
     setEditingTaskId(null);
     if (!trimmed) return;
+    const previous = tasks.find((task) => task.id === taskId)?.title;
+    if (previous === undefined || previous === trimmed) return;
+    if (!beginTaskOp(taskId)) return;
     setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, title: trimmed } : t)));
     try {
       await window.focuslink.tasks.update(taskId, { title: trimmed });
     } catch (e) {
       console.error('Failed to update title', e);
+      // 旧实现失败后只打日志：界面上标题仍是改后的，但实际没存上。
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, title: previous } : t)));
+      addToast('标题保存失败，已还原', 'error');
+    } finally {
+      endTaskOp(taskId);
     }
   };
 
@@ -1074,6 +1111,12 @@ export function TaskWorkspace() {
   };
 
   const performDeleteTask = async (taskId: string) => {
+    if (!beginTaskOp(taskId)) return;
+    /* 删除前先留一份完整快照：失败时要放回**原来的位置**，不是简单 push 回末尾。
+       旧实现失败后只打日志，任务从列表里消失了但库里还在 —— 用户以为删掉了。 */
+    const snapshot = tasks;
+    const removed = tasks.find((task) => task.id === taskId);
+    const previousSelected = selectedTaskId;
     setTasks((prev) => prev.filter((x) => x.id !== taskId));
     if (selectedTaskId === taskId) {
       setSelectedTaskId(tasks.length > 1 ? tasks.filter((x) => x.id !== taskId)[0].id : null);
@@ -1083,6 +1126,11 @@ export function TaskWorkspace() {
       addToast('任务已删除', 'info');
     } catch (e) {
       console.error('Failed to remove task', e);
+      setTasks(snapshot);
+      setSelectedTaskId(previousSelected);
+      addToast(`删除「${removed?.title ?? '任务'}」失败，已还原`, 'error');
+    } finally {
+      endTaskOp(taskId);
     }
   };
 
@@ -1095,11 +1143,15 @@ export function TaskWorkspace() {
       addToast(`已开启「${task.title}」25 分钟专注`, 'success');
     } catch (e) {
       console.error('Failed to start focus', e);
+      // 旧实现失败后只打日志：用户点了「开始专注」没有任何反应，也不知道为什么。
+      addToast('开启专注失败，请重试', 'error');
     }
   };
 
   // Subtask mutations
   const handleToggleSubtask = async (subtask: Task, parentTask: Task) => {
+    // 在途保护：父任务在途时忽略，避免父任务与子任务同时改同一棵树。
+    if (!beginTaskOp(subtask.id)) return;
     const nextDone = !subtask.isCompleted;
     playCheckChime(nextDone, sound);
     if (nextDone) setSpringPopSubtaskId(subtask.id);
@@ -1116,6 +1168,21 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.setCompleted(subtask, nextDone);
     } catch (e) {
       console.error('Failed to toggle subtask', e);
+      // 旧实现失败后只打日志：子任务勾选状态停在改后的值，与库里不一致。
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== parentTask.id) return t;
+          return {
+            ...t,
+            children: (t.children || []).map((c) =>
+              c.id === subtask.id ? { ...c, isCompleted: subtask.isCompleted } : c,
+            ),
+          };
+        }),
+      );
+      addToast('操作失败，已还原', 'error');
+    } finally {
+      endTaskOp(subtask.id);
     }
   };
 
@@ -1143,10 +1210,18 @@ export function TaskWorkspace() {
       );
     } catch (e) {
       console.error('Failed to add subtask', e);
+      // 输入框已经清空，失败时把标题还回去，用户不用重打一遍。
+      setNewSubtaskTitle(val);
+      addToast('子任务创建失败，请重试', 'error');
     }
   };
 
   const handleDeleteSubtask = async (subtaskId: string, parentTaskId: string) => {
+    if (!beginTaskOp(subtaskId)) return;
+    const snapshot = tasks;
+    const removed = tasks
+      .find((task) => task.id === parentTaskId)
+      ?.children?.find((child) => child.id === subtaskId);
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== parentTaskId) return t;
@@ -1157,6 +1232,11 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.remove(subtaskId);
     } catch (e) {
       console.error('Failed to delete subtask', e);
+      // 旧实现失败后只打日志：子任务从树上消失了，实际还在库里。
+      setTasks(snapshot);
+      addToast(`删除子任务「${removed?.title ?? ''}」失败，已还原`, 'error');
+    } finally {
+      endTaskOp(subtaskId);
     }
   };
 
@@ -1168,6 +1248,11 @@ export function TaskWorkspace() {
     const trimmed = newTitle.trim();
     setEditingSubtaskKey(null);
     if (!trimmed) return;
+    const previous = tasks
+      .find((task) => task.id === parentTaskId)
+      ?.children?.find((child) => child.id === subtaskId)?.title;
+    if (previous === undefined || previous === trimmed) return;
+    if (!beginTaskOp(subtaskId)) return;
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== parentTaskId) return t;
@@ -1183,6 +1268,20 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.update(subtaskId, { title: trimmed });
     } catch (e) {
       console.error('Failed to update subtask title', e);
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== parentTaskId) return t;
+          return {
+            ...t,
+            children: (t.children || []).map((c) =>
+              c.id === subtaskId ? { ...c, title: previous } : c,
+            ),
+          };
+        }),
+      );
+      addToast('子任务标题保存失败，已还原', 'error');
+    } finally {
+      endTaskOp(subtaskId);
     }
   };
 
@@ -1314,6 +1413,10 @@ export function TaskWorkspace() {
     const taskId = popover.taskId;
     const t = tasks.find((x) => x.id === taskId);
     if (!t) return;
+    /* 乐观更新前留快照：失败时要还原到用户改之前的样子。 */
+    const previousDueDate = t.dueDate ?? null;
+    const previousStartDate = t.startDate ?? null;
+    const previousRecurrence = t.recurrence ?? null;
 
     let nextDueDate: number | null = null;
     let nextStartDate: number | null = null;
@@ -1412,12 +1515,28 @@ export function TaskWorkspace() {
       addToast('日期与计划已更新', 'success');
     } catch (e) {
       console.error('Failed to update date', e);
+      // 详情面板的日期/优先级/清单变更旧实现全部「失败只打日志」：
+      // 面板上改动留着，库里没落上，用户下次打开还是旧值。
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId
+            ? {
+                ...item,
+                dueDate: previousDueDate,
+                startDate: previousStartDate,
+                recurrence: previousRecurrence,
+              }
+            : item,
+        ),
+      );
+      addToast('日期保存失败，已还原', 'error');
     }
   };
 
   const handleClearScheduler = async () => {
     if (!popover.taskId) return;
     const taskId = popover.taskId;
+    const previous = tasks.find((item) => item.id === taskId);
     setTasks((prev) =>
       prev.map((item) =>
         item.id === taskId ? { ...item, dueDate: null, startDate: null, recurrence: null } : item,
@@ -1429,6 +1548,19 @@ export function TaskWorkspace() {
       addToast('日期已清除', 'info');
     } catch (e) {
       console.error('Failed to clear date', e);
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId
+            ? {
+                ...item,
+                dueDate: previous?.dueDate ?? null,
+                startDate: previous?.startDate ?? null,
+                recurrence: previous?.recurrence ?? null,
+              }
+            : item,
+        ),
+      );
+      addToast('清除日期失败，已还原', 'error');
     }
   };
 
@@ -1436,6 +1568,7 @@ export function TaskWorkspace() {
   const handleSelectPriority = async (prio: number) => {
     if (!popover.taskId) return;
     const taskId = popover.taskId;
+    const previous = tasks.find((item) => item.id === taskId)?.priority;
     setTasks((prev) =>
       prev.map((item) => (item.id === taskId ? { ...item, priority: prio } : item)),
     );
@@ -1444,19 +1577,35 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.update(taskId, { priority: prio });
     } catch (e) {
       console.error('Failed to update priority', e);
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId ? { ...item, priority: previous ?? item.priority } : item,
+        ),
+      );
+      addToast('优先级保存失败，已还原', 'error');
     }
   };
 
   // Project Selection
   const moveTaskToProject = async (task: Task, projectId: string | null) => {
+    const previous = task.projectId ?? null;
     setTasks((prev) => prev.map((item) => (item.id === task.id ? { ...item, projectId } : item)));
-    await window.focuslink.tasks.moveTask(task.id, projectId);
+    try {
+      await window.focuslink.tasks.moveTask(task.id, projectId);
+    } catch (e) {
+      console.error('Failed to move task project', e);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? { ...item, projectId: previous } : item)),
+      );
+      addToast('移动清单失败，已还原', 'error');
+    }
   };
 
   const handleSelectProject = async (projId: string | null) => {
     if (currentTask) void moveTaskToProject(currentTask, projId);
     if (!popover.taskId) return;
     const taskId = popover.taskId;
+    const previous = tasks.find((item) => item.id === taskId)?.projectId ?? null;
     setTasks((prev) =>
       prev.map((item) => (item.id === taskId ? { ...item, projectId: projId } : item)),
     );
@@ -1465,6 +1614,10 @@ export function TaskWorkspace() {
       await window.focuslink.tasks.moveTask(taskId, projId);
     } catch (e) {
       console.error('Failed to move task project', e);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === taskId ? { ...item, projectId: previous } : item)),
+      );
+      addToast('移动清单失败，已还原', 'error');
     }
   };
 
@@ -1550,6 +1703,7 @@ export function TaskWorkspace() {
 
   // Project Icon & Color Update
   const handleUpdateProjectIcon = async (projId: string, iconKey: string) => {
+    const previous = projects.find((p) => p.id === projId)?.icon;
     setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, icon: iconKey } : p)));
     setPopover({ type: null });
     try {
@@ -1557,15 +1711,20 @@ export function TaskWorkspace() {
       addToast('清单图标已更新', 'success');
     } catch (e) {
       console.error('Failed to update project icon', e);
+      setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, icon: previous } : p)));
+      addToast('清单图标保存失败，已还原', 'error');
     }
   };
 
   const handleUpdateProjectColor = async (projId: string, colorHex: string) => {
+    const previous = projects.find((p) => p.id === projId)?.color ?? null;
     setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, color: colorHex } : p)));
     try {
       await window.focuslink.tasks.updateProject(projId, { color: colorHex });
     } catch (e) {
       console.error('Failed to update project color', e);
+      setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, color: previous } : p)));
+      addToast('清单颜色保存失败，已还原', 'error');
     }
   };
 
@@ -3652,7 +3811,7 @@ export function TaskWorkspace() {
     return (
       <div
         key={t.id}
-        className={`task-entry ${t.isCompleted ? 'is-done' : ''} ${restoredTaskId === t.id ? 'just-restored' : ''}`}
+        className={`task-entry ${t.isCompleted ? 'is-done' : ''} ${restoredTaskId === t.id ? 'just-restored' : ''}${isTaskPending(t.id) ? ' is-syncing' : ''}`}
         data-task-id={t.id}
         data-drop-position={
           dropTarget?.id === t.id ? (dropTarget.after ? 'after' : 'before') : undefined
@@ -3741,6 +3900,9 @@ export function TaskWorkspace() {
           className={`task-check-circle ${springPopTaskId === t.id ? 'spring-pop' : ''}`}
           role="checkbox"
           aria-checked={t.isCompleted}
+          /* 在途期间禁用：请求还没回来时再点只会发出互相矛盾的第二次请求。 */
+          aria-busy={isTaskPending(t.id)}
+          disabled={isTaskPending(t.id)}
           title={t.isCompleted ? '恢复为未完成' : '标记为已完成'}
           onClick={(e) => handleToggleTaskDone(t, e)}
           onAnimationEnd={(e) => {

@@ -91,6 +91,14 @@ export async function runMobileSyncV2(input: MobileSyncV2Input): Promise<MobileS
   } catch (error) {
     assertNotAborted(input.signal);
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    // 现场只有一个 sync_failed 时定位不到任何东西：原始异常是内部实现消息
+    // （不含响应体、凭据或用户数据），留在控制台供现场排查。
+    if (!(error instanceof SyncV2ClientError)) {
+      console.error(
+        '[focuslink] ledger sync threw',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     const safe = safeSyncV2Error(error);
     await writeMobileV2SyncFailure(statusDeviceId, safe.code);
     throw safe;
@@ -137,7 +145,21 @@ async function runMobileSyncV2Internal(input: MobileSyncV2Input): Promise<Mobile
     await resetMobileV2Epoch(checkpoint, storedCheckpoint);
     assertNotAborted(connection.signal);
   } else if (checkpoint.cursor !== null && parseCursor(checkpoint.cursor) > status.changeSeq) {
-    throw new SyncV2ClientError('cursor_ahead');
+    // 服务端变更序回退（账号重建、换后端实例、DO 迁移）会让本地游标永远超前。
+    // 以前这里直接抛 cursor_ahead，手机就永久停在「同步失败」：看板永远是空的，
+    // 而且用户没有任何办法自救。游标超前时唯一的自愈方式是丢掉游标、按当前
+    // epoch 从头拉一遍；本地未上传的会话在 pendingBundles 里，随后会被重新入队。
+    checkpoint = {
+      ...checkpoint,
+      state: 'uninitialized',
+      cursor: null,
+      syncEpoch: status.syncEpoch,
+      cursorEpoch: status.cursorEpoch,
+      accountGeneration: status.accountGeneration,
+      updatedAt: Date.now(),
+    };
+    await resetMobileV2Epoch(checkpoint, storedCheckpoint);
+    assertNotAborted(connection.signal);
   }
 
   const result: MobileSyncV2Result = {

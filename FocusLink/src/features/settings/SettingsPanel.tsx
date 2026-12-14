@@ -4,7 +4,7 @@
 // - 开关统一 42×24px，关闭态有清楚边界，disabled 可识别；
 // - 语义标签：已同步/未同步/同步失败仅用于同步队列；
 //   番茄 To-do 使用「已写入本地/等待同步确认/上传已确认/历史已停止重试」。
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../app/store';
 import { ipcErrorMessage } from '../../app/ipcError';
 import {
@@ -18,19 +18,28 @@ import type {
   TomatodoBridgeStatus,
 } from '@shared/ipc/api';
 import { APP_DISPLAY_VERSION } from '@shared/version';
-import { normalizeFocusLinkPairingCode } from '@shared/sync/pairingProtocol';
 import { resolveFontProfile, resolveTimerStyle } from '@shared/theme';
-import { groupManagedDevices, managedDeviceKindLabel } from '@shared/deviceRosterPolicy';
+import { groupManagedDevices } from '@shared/deviceRosterPolicy';
 import { motion } from 'framer-motion';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Icon } from '../../ui/Icon';
 import { TimerDial } from '../focus/TimerDial';
 import {
-  presentDeviceSyncError,
-  presentDeviceSyncOverview,
-  presentManagedDeviceActivity,
+  createDeviceSyncHealthObservation,
+  createPairingQrMatrix,
+  formatDeviceSyncCountdown,
+  observeDeviceSyncHealth,
+  presentDeviceSyncHealth,
+  presentLocalDevicePresence,
+  presentManagedDeviceLastActive,
+  presentManagedDevicePlatform,
+  presentManagedDevicePresence,
   presentTomatodoQueue,
   presentTomatodoBridgeStatus,
+  recordDeviceSyncAttempt,
+  type DevicePresence,
+  type DeviceSyncHealthObservation,
+  type DeviceSyncHealthPresentation,
   type SettingsStatusFact,
 } from './deviceSyncStatusPresentation';
 import '../../styles/settings-motion.css';
@@ -184,7 +193,11 @@ type HotkeyBadgeState = {
   tone: 'ok' | 'warn' | 'error' | 'unknown';
   title?: string;
 };
-type DeviceSyncBusyAction = 'revoke' | 'logout' | 'pair-code' | 'redeem' | null;
+type DeviceSyncBusyAction = 'revoke' | 'logout' | 'pair-code' | null;
+type SettingsNoticeTone = 'success' | 'error' | 'info';
+type SettingsNotice = { tone: SettingsNoticeTone; text: string };
+/** 「账本条数」只读取前 1000 条会话：够覆盖真实账本，又不会把整库拉进设置页。 */
+const DEVICE_LEDGER_SAMPLE_LIMIT = 1_000;
 
 export function SettingsPanel() {
   /* 按字段订阅：整仓订阅会让计时器每秒 tick、toast、同步队列写入都重渲染整个设置页
@@ -241,16 +254,28 @@ export function SettingsPanel() {
   const deviceSyncSaving = deviceSyncBusyAction !== null;
   const [deviceSyncRunning, setDeviceSyncRunning] = useState(false);
   const [managedDevices, setManagedDevices] = useState<DeviceSyncManagedDevice[]>([]);
+  const [deviceRosterError, setDeviceRosterError] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<DeviceSyncManagedDevice | null>(null);
-  const [devicePairingCode, setDevicePairingCode] = useState('');
   const [devicePairingOffer, setDevicePairingOffer] = useState<{
     code: string;
     expiresAt: number;
   } | null>(null);
   const [devicePairingRemaining, setDevicePairingRemaining] = useState(0);
   const [devicePairingCopied, setDevicePairingCopied] = useState(false);
+  const [devicePairingNotice, setDevicePairingNotice] = useState<string | null>(null);
+  const [deviceSyncNotice, setDeviceSyncNotice] = useState<SettingsNotice | null>(null);
   const [devicePairingPollTick, setDevicePairingPollTick] = useState(0);
-  const devicePairingAutoAttemptRef = useRef('');
+  const [deviceSyncHealth, setDeviceSyncHealth] = useState<DeviceSyncHealthObservation>(
+    createDeviceSyncHealthObservation,
+  );
+  const deviceSyncHealthRef = useRef<DeviceSyncHealthObservation>(
+    createDeviceSyncHealthObservation(),
+  );
+  const deviceHealthLoadedRef = useRef(false);
+  const [ledgerCount, setLedgerCount] = useState<number | null>(null);
+  const [ledgerCountCapped, setLedgerCountCapped] = useState(false);
+  const [ledgerCountLoading, setLedgerCountLoading] = useState(false);
+  const [devicesNow, setDevicesNow] = useState(() => Date.now());
   const devicePairingAutoOfferAttemptedRef = useRef(false);
   useEffect(() => {
     if (!devicePairingOffer) {
@@ -270,6 +295,18 @@ export function SettingsPanel() {
     const timer = window.setInterval(update, 1_000);
     return () => window.clearInterval(timer);
   }, [devicePairingOffer]);
+  // 配对倒计时和同步健康的重试倒计时都按秒走；只在跨设备页开启，离开即清理。
+  useEffect(() => {
+    if (activeTab !== 'devices') return;
+    setDevicesNow(Date.now());
+    const timer = window.setInterval(() => setDevicesNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [activeTab]);
+  // 账本条数只在打开跨设备页时取一次，不参与 5 秒状态轮询。
+  useEffect(() => {
+    if (activeTab !== 'devices') return;
+    void refreshLedgerCount();
+  }, [activeTab]);
   /* 挂载期的 4 次状态查询挪到首帧之后的空闲时段。
      它们各自 await 一次 IPC，回包会各触发一次整页重渲染 —— 这正是设置页首访
      「点击→主线程空闲」远大于「点击→两帧」的那一段。查询内容、顺序、失败处理全不变，
@@ -313,6 +350,44 @@ export function SettingsPanel() {
     });
     return () => unsub();
   }, []);
+
+  const refreshLedgerCount = async () => {
+    setLedgerCountLoading(true);
+    try {
+      const sessions = await window.focuslink.sessions.list(DEVICE_LEDGER_SAMPLE_LIMIT);
+      setLedgerCount(sessions.length);
+      setLedgerCountCapped(sessions.length >= DEVICE_LEDGER_SAMPLE_LIMIT);
+    } catch {
+      setLedgerCount(null);
+      setLedgerCountCapped(false);
+    } finally {
+      setLedgerCountLoading(false);
+    }
+  };
+
+  /**
+   * lastSyncAt 每轮同步成功都会推进，running 只在轮询恰好撞上时可见。
+   * 这里把每次采样折进同一条观察记录：成功清零、失败累加，并落盘到 localStorage，
+   * 让「重试次数」跨设置页开关保持真实，而不是每次打开都归零。
+   */
+  const applyDeviceSyncHealthObservation = (status: DeviceSyncStatus, now = Date.now()) => {
+    if (!deviceHealthLoadedRef.current) {
+      deviceSyncHealthRef.current = readStoredDeviceSyncHealth(status.deviceId);
+      deviceHealthLoadedRef.current = true;
+    }
+    const next = observeDeviceSyncHealth(deviceSyncHealthRef.current, status, now);
+    if (next === deviceSyncHealthRef.current) return;
+    deviceSyncHealthRef.current = next;
+    writeStoredDeviceSyncHealth(status.deviceId, next);
+    setDeviceSyncHealth(next);
+  };
+
+  const noteDeviceSyncAttempt = (outcome: { succeeded: boolean; errorCode?: string | null }) => {
+    const next = recordDeviceSyncAttempt(deviceSyncHealthRef.current, outcome);
+    deviceSyncHealthRef.current = next;
+    if (deviceSyncStatus) writeStoredDeviceSyncHealth(deviceSyncStatus.deviceId, next);
+    setDeviceSyncHealth(next);
+  };
 
   const refreshHotkeyStatus = async () => {
     try {
@@ -362,14 +437,19 @@ export function SettingsPanel() {
     try {
       const status = await window.focuslink.deviceSync.status();
       setDeviceSyncStatus(status);
+      applyDeviceSyncHealthObservation(status);
       if (status.signedIn) {
         try {
           setManagedDevices(await window.focuslink.deviceSync.listDevices());
+          setDeviceRosterError(false);
         } catch {
+          // 设备列表走云端；离线时拿不到列表，不能把「没读到」显示成「0 台设备」。
           setManagedDevices([]);
+          setDeviceRosterError(true);
         }
       } else {
         setManagedDevices([]);
+        setDeviceRosterError(false);
       }
     } catch {
       setDeviceSyncStatus((current) =>
@@ -384,9 +464,12 @@ export function SettingsPanel() {
     }
   };
 
-  const handleRevokeDevice = async (device: DeviceSyncManagedDevice) => {
+  const handleRevokeDevice = (device: DeviceSyncManagedDevice) => {
     if (device.deviceId === deviceSyncStatus?.deviceId) {
-      addToast('不能从设备列表删除当前设备，请使用“退出此设备同步”', 'info');
+      setDeviceSyncNotice({
+        tone: 'info',
+        text: '当前设备不能删除；如需离开同步，请用「退出此设备同步」。',
+      });
       return;
     }
     // 原生 window.confirm 在打包 Electron 里会阻塞 renderer（与任务页同一问题），改走应用内弹窗。
@@ -398,9 +481,9 @@ export function SettingsPanel() {
     try {
       await window.focuslink.deviceSync.revokeDevice(device.deviceId);
       setManagedDevices((current) => current.filter((item) => item.deviceId !== device.deviceId));
-      addToast('设备已删除，后续同步已停止', 'success');
+      setDeviceSyncNotice({ tone: 'success', text: '设备已删除，后续同步已停止。' });
     } catch (error) {
-      addToast(`删除设备失败：${ipcErrorMessage(error)}`, 'error');
+      setDeviceSyncNotice({ tone: 'error', text: `删除设备失败：${ipcErrorMessage(error)}` });
     } finally {
       setDeviceSyncBusyAction(null);
     }
@@ -419,12 +502,12 @@ export function SettingsPanel() {
     try {
       setDeviceSyncStatus(await window.focuslink.deviceSync.logout());
       setDevicePairingOffer(null);
-      setDevicePairingCode('');
+      setDevicePairingNotice(null);
       devicePairingAutoOfferAttemptedRef.current = false;
       setSettings(await window.focuslink.settings.get());
-      addToast('这台设备已退出同步；本机记录仍保留', 'success');
+      setDeviceSyncNotice({ tone: 'success', text: '这台设备已退出同步；本机记录仍保留。' });
     } catch (error) {
-      addToast(`退出失败：${ipcErrorMessage(error)}`, 'error');
+      setDeviceSyncNotice({ tone: 'error', text: `退出失败：${ipcErrorMessage(error)}` });
     } finally {
       setDeviceSyncBusyAction(null);
     }
@@ -432,17 +515,13 @@ export function SettingsPanel() {
 
   const handleCreateDevicePairingCode = async () => {
     setDeviceSyncBusyAction('pair-code');
+    setDevicePairingNotice(null);
     try {
       const offer = await window.focuslink.deviceSync.createPairingCode();
       setDevicePairingOffer(offer);
-      addToast(
-        deviceSyncStatus?.signedIn
-          ? '本机配对码已生成，可在新设备中输入'
-          : '本机配对码已生成，请在另一台设备输入',
-        'success',
-      );
+      setDeviceSyncNotice(null);
     } catch (error) {
-      addToast(`生成配对码失败：${ipcErrorMessage(error)}`, 'error');
+      setDevicePairingNotice(`生成配对码失败：${ipcErrorMessage(error)}`);
     } finally {
       setDeviceSyncBusyAction(null);
     }
@@ -483,21 +562,21 @@ export function SettingsPanel() {
             return;
           }
           setDeviceSyncStatus(result.result.status);
+          applyDeviceSyncHealthObservation(result.result.status);
           setSettings(await window.focuslink.settings.get());
           setDevicePairingOffer(null);
-          setDevicePairingCode('');
-          addToast(
-            result.result.syncError
-              ? '两台设备已配对，网络恢复后会继续同步'
-              : '两台设备已配对，本机已加入多端同步',
-            result.result.syncError ? 'info' : 'success',
-          );
+          setDeviceSyncNotice({
+            tone: result.result.syncError ? 'info' : 'success',
+            text: result.result.syncError
+              ? '两台设备已配对，网络恢复后会继续同步。'
+              : '两台设备已配对，本机已加入多端同步。',
+          });
         })
         .catch((error) => {
           if (disposed) return;
           setDevicePairingOffer(null);
           devicePairingAutoOfferAttemptedRef.current = false;
-          addToast(`配对等待失败：${ipcErrorMessage(error)}`, 'error');
+          setDevicePairingNotice(`配对等待失败：${ipcErrorMessage(error)}`);
         });
     }, 1_500);
     return () => {
@@ -506,7 +585,6 @@ export function SettingsPanel() {
     };
   }, [
     activeTab,
-    addToast,
     devicePairingOffer,
     devicePairingPollTick,
     deviceSyncSaving,
@@ -514,47 +592,27 @@ export function SettingsPanel() {
     setSettings,
   ]);
 
-  const handleRedeemDevicePairingCode = async (inputValue = devicePairingCode) => {
-    const code = normalizeFocusLinkPairingCode(inputValue);
-    if (!/^\d{8}$/.test(code)) {
-      addToast('请输入 8 位数字配对码', 'info');
-      return;
-    }
-    setDeviceSyncBusyAction('redeem');
-    try {
-      const result = await window.focuslink.deviceSync.redeemPairingCode(code);
-      setDeviceSyncStatus(result.status);
-      setDevicePairingOffer(null);
-      setSettings(await window.focuslink.settings.get());
-      setDevicePairingCode('');
-      devicePairingAutoAttemptRef.current = '';
-      addToast(
-        result.syncError ? '设备已加入同步，网络恢复后会继续同步' : '设备已加入多端同步',
-        result.syncError ? 'info' : 'success',
-      );
-    } catch (error) {
-      addToast(`配对失败：${ipcErrorMessage(error)}`, 'error');
-      await refreshDeviceSyncStatus();
-    } finally {
-      setDeviceSyncBusyAction(null);
-    }
-  };
-
   const handleRunDeviceSync = async () => {
     setDeviceSyncRunning(true);
+    setDeviceSyncNotice(null);
     try {
       const result = await window.focuslink.deviceSync.syncNow();
       await refreshDeviceSyncStatus();
+      noteDeviceSyncAttempt({ succeeded: true });
       if (result.unresolvedConflicts > 0 || result.rejected > 0) {
-        addToast(
-          `跨设备同步未完全收敛：${result.unresolvedConflicts} 个冲突待处理，${result.rejected} 个被拒绝`,
-          'error',
-        );
+        setDeviceSyncNotice({
+          tone: 'error',
+          text: `同步未完全收敛：${result.unresolvedConflicts} 个冲突待处理，${result.rejected} 个被拒绝`,
+        });
       } else {
-        addToast(`跨设备同步完成：上传 ${result.pushed}，导入 ${result.imported}`, 'success');
+        setDeviceSyncNotice({
+          tone: 'success',
+          text: `同步完成：上传 ${result.pushed}，导入 ${result.imported}`,
+        });
       }
     } catch (error) {
-      addToast(`跨设备同步失败：${ipcErrorMessage(error)}`, 'error');
+      noteDeviceSyncAttempt({ succeeded: false, errorCode: 'sync_failed' });
+      setDeviceSyncNotice({ tone: 'error', text: `同步失败：${ipcErrorMessage(error)}` });
       await refreshDeviceSyncStatus();
     } finally {
       setDeviceSyncRunning(false);
@@ -750,11 +808,12 @@ export function SettingsPanel() {
     }
   };
 
-  const deviceSyncError = presentDeviceSyncError(
-    deviceSyncStatus?.lastError,
-    deviceSyncStatus?.unresolvedConflicts,
-  );
-  const deviceSyncOverview = presentDeviceSyncOverview(deviceSyncStatus);
+  const deviceHealth = presentDeviceSyncHealth(deviceSyncStatus, deviceSyncHealth, devicesNow);
+  const localDevicePresence = presentLocalDevicePresence(deviceSyncStatus);
+  const currentManagedDevice = deviceSyncStatus
+    ? managedDevices.find((device) => device.deviceId === deviceSyncStatus.deviceId)
+    : undefined;
+  const localDeviceName = currentManagedDevice?.displayName ?? '这台电脑';
   const tomatodoBridgeFact = presentTomatodoBridgeStatus(tomatodoBridge);
   const tomatodoLocalFact: SettingsStatusFact = {
     label: '本机写入',
@@ -1166,216 +1225,47 @@ export function SettingsPanel() {
       id: 'device-sync',
       tab: 'devices',
       title: '设备配对与同步',
-      desc: '每台设备都有 8 位码；当前连接、最近成功与历史诊断分开显示。',
-      keywords: '手机 平板 安卓 android 移动端 跨设备 配对码 二维码 实时 云端 device sync pairing',
+      desc: '本机、配对、已配对设备和同步健康各自呈现；在线只按探针或最近活动推断，失败原因写人话。',
+      keywords:
+        '手机 平板 安卓 android 移动端 跨设备 配对码 二维码 在线 离线 设备名 版本 同步健康 重试 云端 device sync pairing',
       render: () => (
-        <>
-          {!deviceSyncStatus?.signedIn && (
-            <div className="settings-pairing-simple">
-              <strong>每台设备都有自己的配对码</strong>
-              <span>把任一设备的本机码输入另一台，输入一次就能把两台连起来。</span>
-            </div>
-          )}
-          <Row
-            label="FocusLink 设备配对"
-            desc="本机功能不依赖账号；互相输入 8 位码后同步任务、清单颜色、专注和统计"
-          >
-            {deviceSyncStatus?.signedIn ? (
-              <div className="flex items-center gap-2">
-                <span className="settings-status-badge tone-success">
-                  {deviceSyncStatus.accountLabel ?? '已配对'}
-                </span>
-                <button
-                  type="button"
-                  className="btn-accent text-[11px]"
-                  onClick={() => void handleCreateDevicePairingCode()}
-                  disabled={deviceSyncSaving}
-                  aria-busy={deviceSyncBusyAction === 'pair-code'}
-                >
-                  {deviceSyncBusyAction === 'pair-code' ? (
-                    <Icon.Loader size="xs" spin />
-                  ) : (
-                    <Icon.Plus size="xs" />
-                  )}
-                  显示本机配对码
-                </button>
-                <button
-                  type="button"
-                  className="btn-outline text-[11px]"
-                  onClick={() => void handleDeviceSyncLogout()}
-                  disabled={deviceSyncSaving}
-                >
-                  退出此设备同步
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <span className="settings-status-badge">等待配对</span>
-                <button
-                  type="button"
-                  className="btn-accent text-[11px]"
-                  onClick={() => void handleCreateDevicePairingCode()}
-                  disabled={deviceSyncSaving}
-                  aria-busy={deviceSyncBusyAction === 'pair-code'}
-                >
-                  {deviceSyncBusyAction === 'pair-code' ? (
-                    <Icon.Loader size="xs" spin />
-                  ) : (
-                    <Icon.Plus size="xs" />
-                  )}
-                  刷新本机配对码
-                </button>
-              </div>
-            )}
-          </Row>
-          {devicePairingOffer && (
-            <div className="settings-pairing-offer" role="status" aria-live="polite">
-              <div>
-                <span>本机配对码 · 请在另一台设备输入</span>
-                <strong aria-label={`配对码 ${devicePairingOffer.code}`}>
-                  {devicePairingOffer.code.slice(0, 4)} {devicePairingOffer.code.slice(4)}
-                </strong>
-              </div>
-              <p>
-                有效期内输错可重试 · 剩余 {Math.floor(devicePairingRemaining / 60)}:
-                {String(devicePairingRemaining % 60).padStart(2, '0')}
-              </p>
-              <button
-                type="button"
-                className="btn-outline text-[11px]"
-                onClick={() => {
-                  const copy = navigator.clipboard?.writeText(devicePairingOffer.code);
-                  if (!copy) return;
-                  void copy
-                    .then(() => {
-                      setDevicePairingCopied(true);
-                      window.setTimeout(() => setDevicePairingCopied(false), 1_500);
-                    })
-                    .catch(() => setDevicePairingCopied(false));
-                }}
-              >
-                {devicePairingCopied ? '已复制' : '复制配对码'}
-              </button>
-            </div>
-          )}
-          <div className="settings-pairing-entry">
-            <label htmlFor="focuslink-desktop-pairing-code">输入另一台设备显示的本机配对码</label>
-            <input
-              id="focuslink-desktop-pairing-code"
-              value={devicePairingCode}
-              onChange={(event) => {
-                const next = normalizeFocusLinkPairingCode(event.target.value);
-                if (!/^\d{0,8}$/.test(next)) return;
-                setDevicePairingCode(next);
-                if (next.length < 8) devicePairingAutoAttemptRef.current = '';
-                if (
-                  next.length === 8 &&
-                  devicePairingAutoAttemptRef.current !== next &&
-                  !deviceSyncSaving
-                ) {
-                  devicePairingAutoAttemptRef.current = next;
-                  void handleRedeemDevicePairingCode(next);
-                }
-              }}
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={9}
-              placeholder="8 位数字"
-              aria-label="8 位设备配对码"
-              aria-describedby="focuslink-desktop-pairing-hint"
-            />
-            <span id="focuslink-desktop-pairing-hint" className="settings-pairing-hint">
-              输入完整后，两台设备会自动加入同一同步空间
-            </span>
-            <button
-              type="button"
-              className="btn-accent text-[11px]"
-              onClick={() => void handleRedeemDevicePairingCode()}
-              disabled={deviceSyncSaving || devicePairingCode.length !== 8}
-              aria-busy={deviceSyncBusyAction === 'redeem'}
-            >
-              {deviceSyncBusyAction === 'redeem' ? (
-                <Icon.Loader size="xs" spin />
-              ) : (
-                <Icon.Link size="xs" />
-              )}
-              加入同步
-            </button>
-          </div>
-          <div className="settings-sync-overview" aria-live="polite">
-            <div className="settings-fact-grid settings-device-fact-grid">
-              <SettingsFact icon={<Icon.Wifi size="sm" />} fact={deviceSyncOverview.connection} />
-              <SettingsFact
-                icon={<Icon.Activity size="sm" />}
-                fact={deviceSyncOverview.freshness}
-              />
-              <SettingsFact
-                icon={<Icon.History size="sm" />}
-                fact={deviceSyncOverview.latestSuccess}
-              />
-            </div>
-            {deviceSyncError ? (
-              <div
-                className={`settings-sync-diagnostic tone-${deviceSyncError.tone}`}
-                data-kind={deviceSyncError.kind}
-              >
-                <Icon.AlertCircle size="sm" />
-                <div>
-                  <strong>{deviceSyncError.title}</strong>
-                  <span>
-                    {deviceSyncError.kind === 'conflict-present'
-                      ? `${deviceSyncStatus?.unresolvedConflicts ?? 0} 条记录存在设备间差异，已安全保留，不会自动覆盖`
-                      : (deviceSyncError.detail ?? '同步状态等待确认')}
-                  </span>
-                </div>
-                <span className="settings-diagnostic-kind">
-                  {deviceSyncError.kind === 'conflict-present' ||
-                  deviceSyncError.kind === 'operation-rejected'
-                    ? '待处理'
-                    : '最近尝试'}
-                </span>
-              </div>
-            ) : null}
-            <div className="settings-sync-actions">
-              <span>
-                {deviceSyncStatus?.signedIn
-                  ? '任务、清单、专注与历史分别以云端确认结果为准'
-                  : '配对后自动同步任务、清单颜色、专注和历史记录'}
-              </span>
-              <div>
-                <button
-                  type="button"
-                  className="btn-outline text-[11px]"
-                  onClick={() => void refreshDeviceSyncStatus()}
-                  disabled={deviceSyncSaving}
-                >
-                  <Icon.Refresh size="xs" />
-                  刷新状态
-                </button>
-                <button
-                  type="button"
-                  className="btn-accent text-[11px]"
-                  onClick={handleRunDeviceSync}
-                  disabled={
-                    deviceSyncRunning || !settings.deviceSync.enabled || !deviceSyncStatus?.signedIn
-                  }
-                >
-                  {deviceSyncRunning ? <Icon.Loader size="xs" spin /> : <Icon.Refresh size="xs" />}
-                  立即同步
-                </button>
-              </div>
-            </div>
-          </div>
-          {deviceSyncStatus?.signedIn && managedDevices.length > 0 && (
-            <DesktopDeviceRoster
-              devices={managedDevices}
-              currentDeviceId={deviceSyncStatus.deviceId}
-              currentStatus={deviceSyncStatus}
-              busy={deviceSyncSaving}
-              onRevoke={handleRevokeDevice}
-            />
-          )}
-        </>
+        <DesktopDevicesWorkspace
+          status={deviceSyncStatus}
+          devices={managedDevices}
+          rosterUnavailable={deviceRosterError}
+          localDeviceName={localDeviceName}
+          localPresence={localDevicePresence}
+          ledgerCount={ledgerCount}
+          ledgerCountCapped={ledgerCountCapped}
+          ledgerCountLoading={ledgerCountLoading}
+          pairingOffer={devicePairingOffer}
+          pairingRemaining={devicePairingRemaining}
+          pairingBusy={deviceSyncBusyAction === 'pair-code'}
+          pairingCopied={devicePairingCopied}
+          pairingNotice={devicePairingNotice}
+          health={deviceHealth}
+          now={devicesNow}
+          busy={deviceSyncSaving}
+          syncing={deviceSyncRunning}
+          syncEnabled={settings.deviceSync.enabled}
+          syncNotice={deviceSyncNotice}
+          onCreatePairingCode={() => void handleCreateDevicePairingCode()}
+          onCopyPairingCode={() => {
+            if (!devicePairingOffer) return;
+            const copy = navigator.clipboard?.writeText(devicePairingOffer.code);
+            if (!copy) return;
+            void copy
+              .then(() => {
+                setDevicePairingCopied(true);
+                window.setTimeout(() => setDevicePairingCopied(false), 1_500);
+              })
+              .catch(() => setDevicePairingCopied(false));
+          }}
+          onRefresh={() => void refreshDeviceSyncStatus()}
+          onSyncNow={() => void handleRunDeviceSync()}
+          onLogout={() => void handleDeviceSyncLogout()}
+          onRevoke={handleRevokeDevice}
+        />
       ),
     },
     {
@@ -1675,90 +1565,374 @@ export function SettingsPanel() {
   );
 }
 
-function DesktopDeviceRoster({
+function DesktopDevicesWorkspace({
+  status,
   devices,
-  currentDeviceId,
-  currentStatus,
+  rosterUnavailable,
+  localDeviceName,
+  localPresence,
+  ledgerCount,
+  ledgerCountCapped,
+  ledgerCountLoading,
+  pairingOffer,
+  pairingRemaining,
+  pairingBusy,
+  pairingCopied,
+  pairingNotice,
+  health,
+  now,
   busy,
+  syncing,
+  syncEnabled,
+  syncNotice,
+  onCreatePairingCode,
+  onCopyPairingCode,
+  onRefresh,
+  onSyncNow,
+  onLogout,
   onRevoke,
 }: {
+  status: DeviceSyncStatus | null;
   devices: DeviceSyncManagedDevice[];
-  currentDeviceId: string;
-  currentStatus: DeviceSyncStatus;
+  rosterUnavailable: boolean;
+  localDeviceName: string;
+  localPresence: DevicePresence;
+  ledgerCount: number | null;
+  ledgerCountCapped: boolean;
+  ledgerCountLoading: boolean;
+  pairingOffer: { code: string; expiresAt: number } | null;
+  pairingRemaining: number;
+  pairingBusy: boolean;
+  pairingCopied: boolean;
+  pairingNotice: string | null;
+  health: DeviceSyncHealthPresentation;
+  now: number;
   busy: boolean;
-  onRevoke: (device: DeviceSyncManagedDevice) => Promise<void>;
+  syncing: boolean;
+  syncEnabled: boolean;
+  syncNotice: SettingsNotice | null;
+  onCreatePairingCode: () => void;
+  onCopyPairingCode: () => void;
+  onRefresh: () => void;
+  onSyncNow: () => void;
+  onLogout: () => void;
+  onRevoke: (device: DeviceSyncManagedDevice) => void;
 }) {
-  const groups = groupManagedDevices(devices, currentDeviceId);
-  const renderRow = (device: DeviceSyncManagedDevice, isCurrent = false) => {
-    const activity = presentManagedDeviceActivity(device);
-    const currentLabel = currentStatus.liveConnected
-      ? '实时连接已确认'
-      : currentStatus.running
-        ? '正在检查同步'
-        : '当前连接待确认';
-    return (
-      <div className={`settings-device-row ${isCurrent ? 'is-current' : ''}`} key={device.deviceId}>
-        <div>
-          <strong>{device.displayName}</strong>
-          <span>
-            {managedDeviceKindLabel(device.deviceKind)} ·{' '}
-            {isCurrent ? currentLabel : activity.value}
-          </span>
-          <small>{activity.detail}</small>
-        </div>
-        {isCurrent ? (
-          <span
-            className={`settings-status-badge tone-${currentStatus.liveConnected ? 'success' : 'neutral'}`}
-          >
-            当前设备
-          </span>
-        ) : (
-          <button
-            type="button"
-            className="settings-device-remove"
-            onClick={() => void onRevoke(device)}
-            disabled={busy}
-            aria-label={`删除 ${device.displayName}`}
-            title="删除设备"
-          >
-            <Icon.Trash size="sm" />
-            <span>删除</span>
-          </button>
-        )}
-      </div>
-    );
-  };
+  const groupedDevices = groupManagedDevices(devices, status?.deviceId ?? null);
+  const orderedDevices = [
+    ...(groupedDevices.current ? [groupedDevices.current] : []),
+    ...groupedDevices.regular,
+    ...groupedDevices.inactiveOrTest,
+  ];
+  const ledgerText =
+    ledgerCount === null
+      ? ledgerCountLoading
+        ? '读取中'
+        : '尚未读取'
+      : ledgerCount + (ledgerCountCapped ? '+' : '') + ' 条';
+  const signedIn = Boolean(status?.signedIn);
   return (
-    <section className="settings-device-roster" aria-label="已配对设备">
-      <header className="settings-device-roster-heading">
-        <strong>已配对设备</strong>
-        <span>
-          当前 {groups.current ? 1 : 0} · 其他 {groups.regular.length} · 已归档{' '}
-          {groups.inactiveOrTest.length}
-        </span>
-      </header>
-      {groups.current ? renderRow(groups.current, true) : null}
-      {groups.regular.length > 0 && (
-        <details className="settings-device-more">
-          <summary>
-            <span>其他设备</span>
-            <span>{groups.regular.length} 台</span>
-            <Icon.ChevronDown size="xs" />
-          </summary>
-          <div>{groups.regular.map((device) => renderRow(device))}</div>
-        </details>
-      )}
-      {groups.inactiveOrTest.length > 0 && (
-        <details className="settings-device-more is-inactive">
-          <summary>
-            <span>无效与测试设备</span>
-            <span>{groups.inactiveOrTest.length} 台</span>
-            <Icon.ChevronDown size="xs" />
-          </summary>
-          <div>{groups.inactiveOrTest.map((device) => renderRow(device))}</div>
-        </details>
-      )}
-    </section>
+    <div className="settings-devices">
+      <div className="settings-devices-grid">
+        <section
+          className="settings-device-card settings-device-card-self"
+          aria-labelledby="settings-device-self-title"
+        >
+          <header className="settings-device-card-head">
+            <h4 id="settings-device-self-title" className="settings-device-card-title">
+              本机
+            </h4>
+            <DevicePresenceTag presence={localPresence} />
+          </header>
+          <div className="settings-device-identity">
+            <strong className="settings-device-name">{localDeviceName}</strong>
+            <span className="settings-device-meta">
+              {signedIn ? '已加入同步空间' : '本机模式，尚未加入同步'}
+            </span>
+          </div>
+          <dl className="settings-device-facts">
+            <div>
+              <dt>客户端版本</dt>
+              <dd className="settings-device-number">{'v' + APP_DISPLAY_VERSION}</dd>
+            </div>
+            <div>
+              <dt>账本条数</dt>
+              <dd className="settings-device-number">{ledgerText}</dd>
+            </div>
+            <div>
+              <dt>最后成功同步</dt>
+              <dd className="settings-device-number">{health.lastSuccess.value}</dd>
+            </div>
+          </dl>
+          <p className="settings-device-hint">{localPresence.detail}</p>
+          <p className="settings-device-hint">
+            本机功能不依赖账号；配对前所有专注与任务记录都只留在这台设备。
+          </p>
+          <div className="settings-device-card-foot">
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={onLogout}
+              disabled={busy || !signedIn}
+            >
+              <Icon.LogOut size="xs" />
+              退出此设备同步
+            </button>
+          </div>
+        </section>
+
+        <section
+          className="settings-device-card settings-device-card-pair"
+          aria-labelledby="settings-device-pair-title"
+        >
+          <header className="settings-device-card-head">
+            <h4 id="settings-device-pair-title" className="settings-device-card-title">
+              配对
+            </h4>
+            <span className="settings-device-meta">10 分钟内有效</span>
+          </header>
+          <p className="settings-device-lead">用手机扫这个码</p>
+          {pairingOffer ? (
+            <>
+              <div className="settings-pairing-qr">
+                <PairingQr code={pairingOffer.code} />
+              </div>
+              <div className="settings-pairing-code-row">
+                <strong
+                  className="settings-pairing-code"
+                  aria-label={'8 位设备配对码 ' + pairingOffer.code}
+                >
+                  {pairingOffer.code.slice(0, 4)} {pairingOffer.code.slice(4)}
+                </strong>
+                <button
+                  type="button"
+                  className="btn-ghost settings-pairing-copy"
+                  onClick={onCopyPairingCode}
+                >
+                  {pairingCopied ? '已复制' : '复制'}
+                </button>
+              </div>
+              <p className="settings-pairing-countdown">
+                剩余{' '}
+                <span className="settings-device-number">
+                  {formatDeviceSyncCountdown(pairingRemaining)}
+                </span>
+              </p>
+              <p className="settings-device-hint">
+                手机扫码或直接输入上面这 8 位码；两台设备只需这一个方向即可配对。
+              </p>
+            </>
+          ) : (
+            <div className="settings-pairing-empty">
+              <p className="settings-device-hint">
+                {pairingBusy ? '正在生成配对码…' : '还没有可用的配对码。'}
+              </p>
+            </div>
+          )}
+          <div className="settings-device-card-foot">
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={onCreatePairingCode}
+              disabled={pairingBusy || busy}
+              aria-busy={pairingBusy}
+            >
+              {pairingBusy ? <Icon.Loader size="xs" spin /> : <Icon.Refresh size="xs" />}
+              {pairingOffer ? '刷新配对码' : '生成配对码'}
+            </button>
+            {pairingNotice ? (
+              <p className="settings-device-notice tone-error" role="status">
+                {pairingNotice}
+              </p>
+            ) : null}
+          </div>
+        </section>
+
+        <section
+          className="settings-device-card settings-device-card-roster"
+          aria-labelledby="settings-device-roster-title"
+        >
+          <header className="settings-device-card-head">
+            <h4 id="settings-device-roster-title" className="settings-device-card-title">
+              设备
+            </h4>
+            <span className="settings-device-meta">
+              {!signedIn
+                ? '尚未配对'
+                : rosterUnavailable && orderedDevices.length === 0
+                  ? '未能读取'
+                  : orderedDevices.length + ' 台'}
+            </span>
+          </header>
+          {rosterUnavailable && orderedDevices.length === 0 ? (
+            <p className="settings-device-empty">
+              设备列表需要从云端读取；当前读取失败，本机账本与专注记录不受影响。
+            </p>
+          ) : orderedDevices.length === 0 ? (
+            <p className="settings-device-empty">
+              配对后，手机和平板会出现在这里；在线按最近 5 分钟活动推断。
+            </p>
+          ) : (
+            <ul className="settings-device-list">
+              {orderedDevices.map((device) => {
+                const presence = presentManagedDevicePresence(
+                  device,
+                  status?.deviceId,
+                  status,
+                  now,
+                );
+                const isCurrent = status?.deviceId === device.deviceId;
+                return (
+                  <li className="settings-device-item" key={device.deviceId}>
+                    <div className="settings-device-item-main">
+                      <span className="settings-device-item-name">{device.displayName}</span>
+                      <span className="settings-device-item-meta">
+                        <span>{presentManagedDevicePlatform(device)}</span>
+                        <span className="settings-device-separator" aria-hidden="true">
+                          ·
+                        </span>
+                        <DevicePresenceTag presence={presence} />
+                        <span className="settings-device-separator" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="settings-device-number">
+                          {presentManagedDeviceLastActive(device, now)}
+                        </span>
+                      </span>
+                      {isCurrent ? (
+                        <span
+                          className="settings-device-current-note"
+                          id="settings-device-current-reason"
+                        >
+                          当前设备不能删除；如需离开同步，请用「退出此设备同步」。
+                        </span>
+                      ) : null}
+                    </div>
+                    {isCurrent ? (
+                      <button
+                        type="button"
+                        className="settings-device-remove"
+                        disabled
+                        aria-describedby="settings-device-current-reason"
+                        title="当前设备不能删除"
+                      >
+                        <Icon.Lock size="sm" />
+                        <span>不可删除</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="settings-device-remove"
+                        onClick={() => onRevoke(device)}
+                        disabled={busy}
+                        aria-label={'删除 ' + device.displayName}
+                        title="删除设备"
+                      >
+                        <Icon.Trash size="sm" />
+                        <span>删除</span>
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <p className="settings-device-hint">
+            在线只表示最近 5 分钟内有活动上报；已失效或凭据过期的设备标红。
+          </p>
+        </section>
+      </div>
+
+      <section className="settings-device-health" aria-label="同步健康">
+        <header className="settings-device-health-head">
+          <div>
+            <h4 className="settings-device-card-title">同步健康</h4>
+            <span className="settings-device-meta">
+              最近成功、最近失败与自动重试互相独立，不合并成一句「同步失败」。
+            </span>
+          </div>
+          <div className="settings-device-health-actions">
+            <button type="button" className="btn-outline" onClick={onRefresh} disabled={busy}>
+              <Icon.Refresh size="xs" />
+              刷新状态
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={onSyncNow}
+              disabled={syncing || busy || !syncEnabled || !signedIn}
+            >
+              {syncing ? <Icon.Loader size="xs" spin /> : <Icon.Refresh size="xs" />}
+              立即同步
+            </button>
+          </div>
+        </header>
+        <div className="settings-device-health-facts">
+          <DeviceHealthFact fact={health.lastSuccess} />
+          <DeviceHealthFact fact={health.failure ?? EMPTY_FAILURE_FACT} />
+          <DeviceHealthFact fact={health.nextRetry} />
+          <DeviceHealthFact fact={health.retryCount} />
+        </div>
+        {syncNotice ? (
+          <p className={'settings-device-notice tone-' + syncNotice.tone} role="status">
+            {syncNotice.text}
+          </p>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+const EMPTY_FAILURE_FACT: SettingsStatusFact = {
+  label: '最近失败',
+  value: '最近一次尝试未失败',
+  detail: '本机没有记录到失败的同步尝试',
+  tone: 'neutral',
+};
+
+function DevicePresenceTag({ presence }: { presence: DevicePresence }) {
+  return (
+    <span className={'settings-device-presence is-' + presence.state} title={presence.detail}>
+      <span className="settings-device-presence-dot" aria-hidden="true" />
+      {presence.label}
+    </span>
+  );
+}
+
+function DeviceHealthFact({ fact }: { fact: SettingsStatusFact }) {
+  return (
+    <div className={'settings-device-health-fact tone-' + fact.tone}>
+      <span className="settings-device-health-label">{fact.label}</span>
+      <strong className="settings-device-health-value">{fact.value}</strong>
+      <span className="settings-device-health-detail">{fact.detail}</span>
+    </div>
+  );
+}
+
+function PairingQr({ code }: { code: string }) {
+  const matrix = useMemo(() => createPairingQrMatrix(code), [code]);
+  if (!matrix) return <span className="settings-device-hint">配对码暂不可用</span>;
+  const quietZone = 4;
+  const dimension = matrix.size + quietZone * 2;
+  const cells: string[] = [];
+  for (let y = 0; y < matrix.size; y += 1) {
+    for (let x = 0; x < matrix.size; x += 1) {
+      if (matrix.modules[y * matrix.size + x]) {
+        cells.push('M' + (x + quietZone) + ' ' + (y + quietZone) + 'h1v1h-1z');
+      }
+    }
+  }
+  return (
+    <svg
+      className="settings-pairing-qr-image"
+      viewBox={'0 0 ' + dimension + ' ' + dimension}
+      role="img"
+      aria-label={'配对二维码 ' + code}
+      shapeRendering="crispEdges"
+    >
+      <rect width={dimension} height={dimension} fill="#ffffff" />
+      <path d={cells.join('')} fill="#111418" />
+    </svg>
   );
 }
 
@@ -1775,6 +1949,53 @@ function SettingsFact({ icon, fact }: { icon: React.ReactNode; fact: SettingsSta
       </span>
     </div>
   );
+}
+
+const DEVICE_SYNC_HEALTH_STORAGE_KEY = 'focuslink.settings.deviceSyncHealth.v1';
+
+interface StoredDeviceSyncHealth extends DeviceSyncHealthObservation {
+  deviceId: string;
+}
+
+/**
+ * 「重试次数」只能来自渲染层实际观察到的失败：主进程没有把重试轮次暴露给
+ * renderer，就不能凭空编一个数字。按 deviceId 落盘，让用户关掉设置页再回来时
+ * 仍看到同一段连续失败；换设备或退出同步后自动从头计。
+ */
+function readStoredDeviceSyncHealth(deviceId: string | null): DeviceSyncHealthObservation {
+  if (!deviceId) return createDeviceSyncHealthObservation();
+  try {
+    const raw = window.localStorage.getItem(DEVICE_SYNC_HEALTH_STORAGE_KEY);
+    if (!raw) return createDeviceSyncHealthObservation();
+    const parsed = JSON.parse(raw) as Partial<StoredDeviceSyncHealth> | null;
+    if (!parsed || parsed.deviceId !== deviceId) return createDeviceSyncHealthObservation();
+    return {
+      lastAttemptAt: typeof parsed.lastAttemptAt === 'number' ? parsed.lastAttemptAt : null,
+      consecutiveFailures:
+        typeof parsed.consecutiveFailures === 'number' &&
+        Number.isFinite(parsed.consecutiveFailures)
+          ? Math.max(0, Math.floor(parsed.consecutiveFailures))
+          : 0,
+      failureSignature:
+        typeof parsed.failureSignature === 'string' ? parsed.failureSignature : null,
+      lastSuccessAt: typeof parsed.lastSuccessAt === 'number' ? parsed.lastSuccessAt : null,
+      wasRunning: parsed.wasRunning === true,
+    };
+  } catch {
+    return createDeviceSyncHealthObservation();
+  }
+}
+
+function writeStoredDeviceSyncHealth(
+  deviceId: string,
+  observation: DeviceSyncHealthObservation,
+): void {
+  try {
+    const payload: StoredDeviceSyncHealth = { ...observation, deviceId };
+    window.localStorage.setItem(DEVICE_SYNC_HEALTH_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // localStorage 不可用时重试次数退化为本次打开内的观察值，设置页不因此中断。
+  }
 }
 
 const TAB_LABELS = Object.fromEntries(TABS.map((tab) => [tab.id, tab.label])) as Record<

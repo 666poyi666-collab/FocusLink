@@ -46,6 +46,47 @@ function codeOnly(source: string): string[] {
     .map((line) => line.split('//')[0]);
 }
 
+describe('mobile webview window dialog guard', () => {
+  /* 2026-12-07：设备「删除」按钮仍在调用 window.confirm()。Android WebView 里
+     确认框不落地，回调一次都不执行 —— 用户侧表现就是「点删除没反应」，无效设备
+     一直堆着。规则与桌面一致：移动端确认一律走 MobileConfirmDialog。 */
+  it('never calls native confirm/alert/prompt', () => {
+    const violations: string[] = [];
+    for (const file of collectSourceFiles(path.join(srcRoot, 'mobile'))) {
+      codeOnly(readFileSync(file, 'utf8')).forEach((line, index) => {
+        if (NATIVE_CALL.test(line)) {
+          violations.push(`${path.relative(root, file)}:${index + 1} ${line.trim()}`);
+        }
+      });
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('routes device revoke and project deletion through MobileConfirmDialog', () => {
+    const connectionSheet = readFileSync(
+      path.join(srcRoot, 'mobile', 'ConnectionSheet.tsx'),
+      'utf8',
+    );
+    const taskBrowser = readFileSync(path.join(srcRoot, 'mobile', 'TaskBrowser.tsx'), 'utf8');
+    expect(connectionSheet).toContain("from './MobileConfirmDialog'");
+    expect(connectionSheet).toContain('<MobileConfirmDialog');
+    expect(taskBrowser).toContain("from './MobileConfirmDialog'");
+    expect(taskBrowser).toContain('<MobileConfirmDialog');
+  });
+
+  it('keeps pairing and camera failures inline instead of native dialogs', () => {
+    const connectionSheet = readFileSync(
+      path.join(srcRoot, 'mobile', 'ConnectionSheet.tsx'),
+      'utf8',
+    );
+    expect(connectionSheet).toContain('connection-pairing-state');
+    expect(connectionSheet).toContain('role="status"');
+    expect(connectionSheet).toContain('此设备不支持扫码，请手动输入');
+    expect(connectionSheet).toContain('相机权限被拒绝');
+    expect(connectionSheet).not.toMatch(/window\.(alert|confirm|prompt)\s*\(/);
+  });
+});
+
 describe('desktop renderer window dialog guard', () => {
   it('never calls native confirm/alert/prompt', () => {
     const violations: string[] = [];

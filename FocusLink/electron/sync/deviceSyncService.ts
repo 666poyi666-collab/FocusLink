@@ -64,6 +64,11 @@ import {
   packDeviceSyncMutations,
 } from './deviceSyncPolicy.js';
 import { readDesktopV2Status } from './v2OutboxStore.js';
+import {
+  readDeviceSyncHealingStatus,
+  shouldDeferAutomaticDeviceSync,
+} from './deviceSyncHealingStore.js';
+import type { DeviceSyncHealingStatus } from '@shared/sync/deviceSyncSelfHealing';
 
 const META_DEVICE_ID = 'deviceSync.deviceIdV1';
 const META_CHECKPOINT_PREFIX = 'deviceSync.checkpointV2';
@@ -157,6 +162,11 @@ class DeviceSyncHttpError extends Error {
 }
 
 let inFlight: { scope: string | null; promise: Promise<DeviceSyncRunResult> } | null = null;
+let healingRetryTimer: {
+  connectionScope: string;
+  retryAt: number;
+  timer: ReturnType<typeof setTimeout>;
+} | null = null;
 const taskPublishInFlight = new Map<
   string,
   { connection: DeviceSyncRuntimeConnection; promise: Promise<boolean> }
@@ -187,10 +197,22 @@ export function getDeviceSyncStatus(): DeviceSyncStatus {
   const storedError = migrateStoredDeviceSyncError(rawStoredError, (normalized) => {
     if (storedErrorKey) setMeta(storedErrorKey, normalized);
   });
+  let healing: DeviceSyncHealingStatus | null = null;
+  if (connection) {
+    try {
+      healing = readDeviceSyncHealingStatus(connection.scope);
+    } catch {
+      // The status panel still works without the optional healing row.
+    }
+  }
+  const healingError = healing?.state === 'needs-repair' ? healing.lastErrorCode : null;
   const accountMatch = connection?.accessToken.match(
     /^fl2_([A-Za-z0-9-]{6,80})_[A-Za-z0-9-]{6,80}_/,
   );
-  return {
+  // The existing deviceSync:status payload carries the retry state additively.
+  // A second IPC route would duplicate status ownership for one countdown field;
+  // renderer callers can narrow the optional shape locally.
+  const status: DeviceSyncStatus & { healing: DeviceSyncHealingStatus | null } = {
     signedIn: Boolean(accountMatch),
     accountId: accountMatch?.[1] ?? null,
     accountLabel: accountMatch ? 'Poyi' : null,
@@ -207,9 +229,26 @@ export function getDeviceSyncStatus(): DeviceSyncStatus {
     lastSyncAt: connection
       ? parseOptionalNumber(getMeta(lastSyncAtMetaKey(connection.scope)))
       : null,
-    lastError: storedError ?? (unresolvedConflicts > 0 ? 'conflict_present' : null),
+    lastError: storedError ?? healingError ?? (unresolvedConflicts > 0 ? 'conflict_present' : null),
     unresolvedConflicts,
+    healing,
   };
+  return status;
+}
+
+/**
+ * Exposes the durable retry state separately from DeviceSyncStatus so the
+ * settings UI and mobile status surface can show "next retry at" and "attempt
+ * count" without treating a transient backoff as a credential repair.
+ */
+export function getDeviceSyncHealingStatus(): DeviceSyncHealingStatus | null {
+  const connection = resolveDeviceSyncConnection(getSettings().deviceSync.endpoint);
+  if (!connection) return null;
+  try {
+    return readDeviceSyncHealingStatus(connection.scope);
+  } catch {
+    return null;
+  }
 }
 
 export function configureDeviceSync(input: DeviceSyncConfigureInput): DeviceSyncStatus {
@@ -376,6 +415,56 @@ export function setDeviceSyncLiveTelemetry(
   liveTelemetry = telemetry;
 }
 
+function clearHealingRetryTimer(): void {
+  if (healingRetryTimer) {
+    clearTimeout(healingRetryTimer.timer);
+    healingRetryTimer = null;
+  }
+}
+
+/**
+ * Arms one automatic attempt at the durable nextRetryAt. The periodic sync
+ * interval still exists, but it will defer until this time; this timer keeps a
+ * 15 s base backoff from silently rounding up to the next 60 s poll.
+ */
+function scheduleDeviceSyncHealingRetry(connectionScope: string | null): void {
+  if (!connectionScope) return;
+  const settings = getSettings().deviceSync;
+  if (!settings.enabled || !settings.autoSync || !hasDeviceSyncToken()) {
+    clearHealingRetryTimer();
+    return;
+  }
+  const current = resolveDeviceSyncConnection(settings.endpoint);
+  if (!current || current.scope !== connectionScope) {
+    clearHealingRetryTimer();
+    return;
+  }
+  const status = readDeviceSyncHealingStatus(connectionScope);
+  if (status.state !== 'backoff' || status.nextRetryAt === null) {
+    clearHealingRetryTimer();
+    return;
+  }
+  if (
+    healingRetryTimer &&
+    healingRetryTimer.connectionScope === connectionScope &&
+    healingRetryTimer.retryAt <= status.nextRetryAt
+  ) {
+    return;
+  }
+  clearHealingRetryTimer();
+  const delayMs = Math.max(1_000, status.nextRetryAt - Date.now());
+  const timer = setTimeout(() => {
+    healingRetryTimer = null;
+    void runAutomaticDeviceSync().catch((error) => {
+      logger.warn('deviceSync', 'scheduled healing retry failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }, delayMs);
+  timer.unref?.();
+  healingRetryTimer = { connectionScope, retryAt: status.nextRetryAt, timer };
+}
+
 export function runDeviceSync(): Promise<DeviceSyncRunResult> {
   const requestedConnection = resolveDeviceSyncConnection(getSettings().deviceSync.endpoint);
   const requestedScope = requestedConnection?.scope ?? null;
@@ -405,6 +494,11 @@ export function runDeviceSync(): Promise<DeviceSyncRunResult> {
     })
     .finally(() => {
       if (inFlight?.promise === operation) inFlight = null;
+      // A credential refresh rotates the connection scope while this promise is
+      // in flight, so read the scope that is authoritative after settling.
+      scheduleDeviceSyncHealingRetry(
+        resolveDeviceSyncConnection(getSettings().deviceSync.endpoint)?.scope ?? null,
+      );
     });
   inFlight = { scope: requestedScope, promise: operation };
   return operation;
@@ -413,11 +507,18 @@ export function runDeviceSync(): Promise<DeviceSyncRunResult> {
 /** Used by startup/finish hooks without turning a disabled feature into an error. */
 export async function runAutomaticDeviceSync(): Promise<DeviceSyncRunResult | null> {
   const settings = getSettings().deviceSync;
-  const connectionScope = resolveDeviceSyncConnection(settings.endpoint)?.providerScope ?? null;
+  const connection = resolveDeviceSyncConnection(settings.endpoint);
+  const connectionScope = connection?.providerScope ?? null;
   if (!settings.enabled || !settings.autoSync || !hasDeviceSyncToken()) {
     // A disabled automatic cloud pull must not strand a session that was already imported. Keep
     // retrying only while the same credential still identifies that connection scope.
     await drainRemoteWritebacks(connectionScope, 'automatic local provider recovery');
+    return null;
+  }
+  // Backoff and needs-repair are explicit states. The 60 s periodic caller must
+  // not turn them back into a hammering loop; manual sync stays available.
+  if (connection && shouldDeferAutomaticDeviceSync(connection.scope)) {
+    await drainRemoteWritebacks(connection.providerScope, 'deferred sync provider recovery');
     return null;
   }
   const result = await runDeviceSync();

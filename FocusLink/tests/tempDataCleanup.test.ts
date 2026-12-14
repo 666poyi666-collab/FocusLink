@@ -50,7 +50,13 @@ describe('temporary fixture cleanup', () => {
       }
       throw error;
     }
-    expect(() => cleaner.assertSafeDirectChild(link, root)).toThrow(/symbolic link/);
+    try {
+      expect(() => cleaner.assertSafeDirectChild(link, root)).toThrow(/symbolic link/);
+    } finally {
+      // On Windows remove the junction entry with a non-recursive directory operation.
+      if (process.platform === 'win32') await fsp.rmdir(link);
+      else await fsp.unlink(link);
+    }
   });
 
   it('discovers stale fixtures but protects current APK evidence', async () => {

@@ -13,13 +13,13 @@ import {
   type TimeRange,
 } from './historyStats';
 import type { FocusSession } from '@shared/types';
+import { includesFocusSessionInDailyLedger } from '@shared/sessionAnalytics';
 import type {
   SessionAnalyticsDaily,
   SessionAnalyticsResult,
   SessionAnalyticsTimelineItem,
 } from '@shared/ipc/api';
-import { HistoryInsights } from './HistoryInsights';
-import { StatsSidebar, type StatsSidebarView } from './StatsSidebar';
+import { HistoryInsights, STATS_LENSES, type StatsLens } from './HistoryInsights';
 import { TaskPicker } from '../tasks/TaskPicker';
 import type { Task } from '@shared/types';
 import { useWorkspaceColumns } from '../../ui/WorkspaceColumns';
@@ -33,6 +33,18 @@ import {
 } from './statsLedgerModel';
 
 type StatsPreset = RangePreset | 'heatmap';
+
+/* 侧栏第一层（范围）的四个入口。视角是第二层，见 STATS_LENSES。 */
+type StatsRangeViewId = 'today' | '7d' | '30d' | 'heatmap';
+
+interface StatsRangeView {
+  id: StatsRangeViewId;
+  label: string;
+  value: string;
+  active: boolean;
+  onSelect: () => void;
+  title: string;
+}
 
 // Web Audio API 晶莹和弦音效合成器
 function playWebAudioChime(kind: 'kpi' | 'click') {
@@ -82,6 +94,15 @@ function applyStatsAppearance(root: HTMLElement, attributes: Record<string, stri
 /* HistoryInsights 的 onSelectRange 目前没有任何消费方：用模块级常量避免每次 render 换身份。 */
 const NO_SELECT_RANGE = () => undefined;
 
+/** 时段筛选 chip 的读数：跨小时窗口写成「09:00–12:00」，单小时写成「09:00–10:00」。 */
+function formatHourWindow(window: { start: number; end: number }): string {
+  const clock = (value: number) => {
+    const date = new Date(value);
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${clock(window.start)}–${clock(window.end)}`;
+}
+
 /**
  * 历史与统计的重取条件：计时状态变化，或任何一方改了账本记录。
  * AI 补录/修正不会改变计时状态，只听 timer:state-changed 会一直显示旧值。
@@ -101,6 +122,8 @@ export function HistoryPanel() {
   const [ledgerOpen, setLedgerOpen] = useState(false);
   // 状态变量
   const [curRange, setCurRange] = useState<StatsPreset>('today');
+  /* 第二层导航：范围决定窗口，视角决定主区域画哪一个。两者正交，切范围不重置视角。 */
+  const [lens, setLens] = useState<StatsLens>('timeline');
   const [dayCursor, setDayCursor] = useState<number>(() => Date.now());
   const [taskQuery, setTaskQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState<string>('all');
@@ -193,6 +216,15 @@ export function HistoryPanel() {
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [heatmapDaily, setHeatmapDaily] = useState<SessionAnalyticsDaily[]>([]);
   const [analytics, setAnalytics] = useState<SessionAnalyticsResult | null>(null);
+  /* 范围/分类切换时**不能**把 analytics 置空（v1.12.2 交互迭代）。
+     旧实现每次切换都先 `setAnalytics(null)`，整页画卷会塌成一行「正在读取统计…」，
+     切一次范围白屏一次 —— 用户看到的是页面在闪，而不是数据在换。
+     现在保留上一份读数继续显示，只用 analyticsPending 打一个「更新中」的轻标记，
+     新数据回来时直接替换；只有首次进入（本来就没有数据）才显示骨架。 */
+  const [analyticsPending, setAnalyticsPending] = useState(false);
+  /* 时段下钻：点「按小时分布」的柱子或下方时段胶囊，账本只留落在该时段内的会话。
+     原实现点了只把柱子调暗，账本与读数都不动 —— 用户以为筛选生效了，其实没有。 */
+  const [hourFilter, setHourFilter] = useState<{ start: number; end: number } | null>(null);
   /* 选中某个清单分类时，整张画卷只画该分类：筛选**下推到主进程**（scopeAnalyticsSource），
      于是 daily/hourly/tasks/timeline/账本/热力都由同一份「只含该分类」的数据算出。
      此前是渲染层各卡片各自过滤，同一份时长在不同卡片上能得出不同结论。 */
@@ -208,8 +240,8 @@ export function HistoryPanel() {
   useEffect(() => {
     let cancelled = false;
     let requestId = 0;
-    setAnalytics(null);
     setAnalyticsError(null);
+    setAnalyticsPending(true);
     const loadAnalytics = async () => {
       const id = ++requestId;
       try {
@@ -220,11 +252,18 @@ export function HistoryPanel() {
             timelineStart: range.start,
             timelineEnd: range.end,
           });
-          if (!cancelled && id === requestId) setAnalytics(res);
+          if (!cancelled && id === requestId) {
+            setAnalytics(res);
+            setAnalyticsPending(false);
+          }
+        } else if (!cancelled && id === requestId) {
+          setAnalyticsPending(false);
         }
       } catch (err) {
-        if (!cancelled && id === requestId)
+        if (!cancelled && id === requestId) {
           setAnalyticsError(err instanceof Error ? err.message : '读取统计失败');
+          setAnalyticsPending(false);
+        }
       }
     };
 
@@ -249,7 +288,8 @@ export function HistoryPanel() {
     return () => off?.();
   }, []);
 
-  /* 分类画卷：只在真的选了分类时才发第二个请求（全部分类时复用上面那份，避免多一次 IPC）。 */
+  /* 分类画卷：只在真的选了分类时才发第二个请求（全部分类时复用上面那份，避免多一次 IPC）。
+     与主画卷一样不置空旧值 —— 切分类时页面保持有内容可看。 */
   useEffect(() => {
     if (!activeTaskKey) {
       setScopedAnalytics(null);
@@ -258,11 +298,14 @@ export function HistoryPanel() {
     }
     let cancelled = false;
     let requestId = 0;
-    setScopedAnalytics(null);
+    setAnalyticsPending(true);
     const loadScoped = async () => {
       const id = ++requestId;
       try {
-        if (!window.focuslink?.sessions?.analytics) return;
+        if (!window.focuslink?.sessions?.analytics) {
+          if (!cancelled && id === requestId) setAnalyticsPending(false);
+          return;
+        }
         const res = await window.focuslink.sessions.analytics({
           start: range.start,
           end: range.end,
@@ -270,10 +313,15 @@ export function HistoryPanel() {
           timelineEnd: range.end,
           taskKey: activeTaskKey,
         });
-        if (!cancelled && id === requestId) setScopedAnalytics(res);
+        if (!cancelled && id === requestId) {
+          setScopedAnalytics(res);
+          setAnalyticsPending(false);
+        }
       } catch (err) {
-        if (!cancelled && id === requestId)
+        if (!cancelled && id === requestId) {
           setAnalyticsError(err instanceof Error ? err.message : '读取统计失败');
+          setAnalyticsPending(false);
+        }
       }
     };
 
@@ -365,7 +413,7 @@ export function HistoryPanel() {
     };
   }, [analyticsReloadToken, activeTaskKey]);
 
-  const sidebarViews = useMemo<StatsSidebarView[]>(
+  const sidebarViews = useMemo<StatsRangeView[]>(
     () => [
       {
         id: 'today',
@@ -424,6 +472,12 @@ export function HistoryPanel() {
         viewAnalytics?.tasks.find((task) => task.key === projectFilter)?.taskId ?? undefined;
     }
     return sessions.filter((session: FocusSession) => {
+      if (
+        curRange === 'today' &&
+        !includesFocusSessionInDailyLedger(session, clippedActiveBySession[session.id])
+      ) {
+        return false;
+      }
       const timeline = focusBySession.get(session.id);
       const matchesCategory =
         projectFilter === 'all' ||
@@ -437,9 +491,20 @@ export function HistoryPanel() {
           session.defaultTaskTitle,
           ...(timeline ?? []).map((item) => item.title),
         ].some((title) => title?.toLowerCase().includes(query));
-      return matchesCategory && matchesQuery;
+      /* 时段下钻：会话的专注片段必须真的落在所选小时窗口内。
+         用 timeline（已按范围裁剪的片段）判断，而不是会话起止 ——
+         一段跨小时的会话只有一部分在窗口里，它仍然应该出现。 */
+      const matchesHour =
+        hourFilter === null ||
+        (timeline ?? []).some(
+          (item) =>
+            item.endedAt !== null &&
+            item.startedAt < hourFilter.end &&
+            item.endedAt > hourFilter.start,
+        );
+      return matchesCategory && matchesQuery && matchesHour;
     });
-  }, [viewAnalytics, projectFilter, taskQuery]);
+  }, [viewAnalytics, curRange, clippedActiveBySession, projectFilter, taskQuery, hourFilter]);
 
   /* HistoryInsights 的 summary 以前是 render 里直接调用的：父级任何 state 变化（悬停、菜单、
      选中行）都会重建这个对象，让整棵 5 卡子树白重渲染一遍。 */
@@ -513,10 +578,9 @@ export function HistoryPanel() {
     setProjectFilter('all');
     setCurSelectedSession(null);
     if (mode === 'heatmap') {
-      const el = document.getElementById('tileHeatmap');
-      el?.scrollIntoView({ behavior: 'smooth' });
-
-      return;
+      /* 「每日记录」同时选到热力视角：以前是 scrollIntoView 找热力卡，但卡片不在
+         当前视角里时 anchor 根本不存在，点了等于没反应。 */
+      setLens('heatmap');
     }
   };
   handleSwitchPresetRef.current = handleSwitchPreset;
@@ -526,6 +590,12 @@ export function HistoryPanel() {
     playWebAudioChime('click');
     setProjectFilter(catKey);
     setCurSelectedSession(null);
+  }, []);
+
+  /* 切换视角只换主区域的一个区块，不重置范围、分类、时段下钻与账本选中。 */
+  const handleSelectLens = useCallback((next: StatsLens) => {
+    playWebAudioChime('click');
+    setLens((current) => (current === next ? current : next));
   }, []);
 
   /* 侧栏「清单分类」点击：把真实分类名交给筛选。
@@ -593,6 +663,25 @@ export function HistoryPanel() {
     playWebAudioChime('click');
     setActivePeriod((current) => (current === idx ? -1 : idx));
   }, []);
+
+  /* 时段下钻（v1.12.2）：把「按小时分布」上的选择真正落到账本。
+     activePeriod 只负责柱子高亮（纯视觉），hourFilter 才决定账本列出哪些会话。
+     两者共用同一个 PERIOD 窗口，点一次同时生效，再点一次取消。 */
+  const handleHourDrill = useCallback((window: { start: number; end: number } | null) => {
+    playWebAudioChime('click');
+    setHourFilter((current) =>
+      current && window && current.start === window.start && current.end === window.end
+        ? null
+        : window,
+    );
+    setCurSelectedSession(null);
+  }, []);
+
+  /* 切范围/切分类时必须清掉时段下钻：旧窗口是上一个范围的钟点，
+     留在新范围里会筛掉全部会话，而页面上看不出为什么。 */
+  useEffect(() => {
+    setHourFilter(null);
+  }, [curRange, dayCursor, projectFilter]);
 
   // 任务选择联动
   const handleTaskSelect = useCallback(
@@ -677,6 +766,7 @@ export function HistoryPanel() {
     <div
       className="stats-page app-window"
       data-pal={palette}
+      data-lens={lens}
       data-theme={themeMode}
       data-font={font}
       data-skin="ceramic"
@@ -736,9 +826,11 @@ export function HistoryPanel() {
 
       {/* 2. 三栏工作区 (Workspace Body - 100% 模数) */}
       <div className="workspace-body" ref={columns.ref} style={columns.style}>
-        {/* 左侧栏：统计视图与清单分类 —— 真实数据（v1.3.17 修复写死的原型样例值） */}
-        <StatsSidebar
-          views={sidebarViews}
+        {/* 左侧栏：第一层范围 + 第二层视角 + 清单分类 —— 读数全部来自真实数据 */}
+        <StatsNav
+          rangeViews={sidebarViews}
+          lens={lens}
+          onSelectLens={handleSelectLens}
           categories={sidebarCategories}
           activeCategory={projectFilter}
           onSelectCategory={handleSelectSidebarCategory}
@@ -763,6 +855,24 @@ export function HistoryPanel() {
                     分类：{activeCategoryLabel}
                     <span aria-hidden="true">✕</span>
                   </button>
+                ) : null}
+                {hourFilter ? (
+                  <button
+                    type="button"
+                    className="scope-chip"
+                    id="activeHourChip"
+                    title="当前账本只列出该时段内的专注，点这里取消时段筛选"
+                    onClick={() => setHourFilter(null)}
+                  >
+                    时段：{formatHourWindow(hourFilter)}
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                ) : null}
+                {/* 范围/分类切换时保留旧读数继续显示，只用这一枚轻标记说明正在换数据。 */}
+                {analyticsPending && viewAnalytics ? (
+                  <span className="stats-pending-dot" role="status" aria-label="正在更新统计">
+                    更新中
+                  </span>
                 ) : null}
               </div>
               <span className="list-stats-text" id="activeViewStats">
@@ -861,10 +971,13 @@ export function HistoryPanel() {
               taskQuery={taskQuery}
               activePeriod={activePeriod}
               onPeriodClick={handlePeriodClick}
+              onHourDrill={handleHourDrill}
+              hourFilter={hourFilter}
               onTaskSelect={handleTaskSelect}
               /* 「每日记录」(168 天) 也是多日范围：此前只认 7d/30d，于是这个预设把 168 天
                  按钟点累加成 24 根柱，多日视图的时间线也停在最后一天。 */
               multiDayMode={curRange === '7d' || curRange === '30d' || curRange === 'heatmap'}
+              lens={lens}
             />
           </div>
         </main>
@@ -1096,4 +1209,226 @@ export function HistoryPanel() {
       )}
     </div>
   );
+}
+
+/* ── 统计侧栏（两层导航）────────────────────────────────────────────────
+   第一层「统计视图 · 范围」沿用原来的 4 个入口；第二层「视角」是新增的 6 项。
+   两层同处一个 nav-section：外层仍按「范围 / 清单分类」两段分组，侧栏在窄窗口
+   横向滚动时不会把视角拆成第三条独立跑道。
+   StatsSidebar.tsx 的单层结构（views + categories 一次渲染）表达不了两层，
+   而本任务只允许改本文件，所以这里按同一套类名、同一份读数重新组织。 */
+function StatsNav({
+  rangeViews,
+  lens,
+  onSelectLens,
+  categories,
+  activeCategory,
+  onSelectCategory,
+  totalDurationLabel,
+}: {
+  rangeViews: StatsRangeView[];
+  lens: StatsLens;
+  onSelectLens: (lens: StatsLens) => void;
+  categories: StatsSidebarCategory[];
+  activeCategory: string;
+  onSelectCategory: (key: string) => void;
+  totalDurationLabel: string;
+}) {
+  return (
+    <aside className="sidebar stats-sidebar" aria-label="统计导航">
+      <div className="nav-section" data-nav-layer="range">
+        <div className="nav-section-title">
+          <span>统计视图</span>
+          <span className="nav-section-aside">范围</span>
+        </div>
+        {rangeViews.map((view) => (
+          <button
+            key={view.id}
+            type="button"
+            className="side-item"
+            aria-selected={view.active}
+            aria-current={view.active ? 'true' : undefined}
+            title={view.title}
+            onClick={view.onSelect}
+          >
+            <span className="side-item-icon">
+              <RangeIcon id={view.id} />
+            </span>
+            <span className="side-name">{view.label}</span>
+            <span className="nav-num">{view.value}</span>
+          </button>
+        ))}
+
+        <div className="nav-subsection" data-nav-layer="lens">
+          <div className="nav-section-title nav-section-title-sub">
+            <span>视角</span>
+            <span className="nav-section-aside">{STATS_LENSES.length} 项</span>
+          </div>
+          <div className="lens-grid" role="tablist" aria-label="统计视角">
+            {STATS_LENSES.map((item) => {
+              const active = item.id === lens;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="lens-item"
+                  title={item.hint}
+                  onClick={() => onSelectLens(item.id)}
+                >
+                  <span className="lens-item-icon">
+                    <LensIcon id={item.id} />
+                  </span>
+                  <span className="lens-item-name">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="nav-section" data-nav-layer="category">
+        <div className="nav-section-title">
+          <span>清单分类</span>
+        </div>
+        <button
+          type="button"
+          className="side-item"
+          aria-selected={activeCategory === 'all'}
+          title="显示当前范围的全部会话"
+          onClick={() => onSelectCategory('all')}
+        >
+          <span className="project-dot" style={{ background: 'var(--accent)' }} />
+          <span className="side-name">全部分类</span>
+          <span className="nav-num">{totalDurationLabel}</span>
+        </button>
+        {categories.map((category) =>
+          category.clickable ? (
+            <button
+              key={category.key}
+              type="button"
+              className="side-item"
+              aria-selected={activeCategory === category.key}
+              title={`只看「${category.label}」的会话：${category.durationLabel}（占当前范围 ${category.percent}%）`}
+              onClick={() => onSelectCategory(category.key)}
+            >
+              <span className="project-dot" style={{ background: category.color }} />
+              <span className="side-name">{category.label}</span>
+              <span className="nav-num">{category.durationLabel}</span>
+            </button>
+          ) : (
+            /* 聚合桶不是一个任务，点了无法映射回 taskId，只作静态读数行。 */
+            <div
+              key={category.key}
+              className="side-item side-item-static"
+              aria-disabled="true"
+              title={`${category.label}：${category.durationLabel}，占当前范围 ${category.percent}%（聚合分类，不能单独筛选）`}
+            >
+              <span className="project-dot" style={{ background: category.color }} />
+              <span className="side-name">{category.label}</span>
+              <span className="nav-num">{category.durationLabel}</span>
+            </div>
+          ),
+        )}
+      </div>
+
+      <div className="sidebar-footer">
+        <div className="sidebar-user-pill">
+          <span className="sidebar-foot-dot" aria-hidden="true" />
+          <span>按自然日裁切统计</span>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+/** 第一层范围图标：与 StatsSidebar 原型的日历/折线/柱状/四宫格一致。 */
+function RangeIcon({ id }: { id: StatsRangeViewId }) {
+  if (id === 'today') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+    );
+  }
+  if (id === '7d') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+      </svg>
+    );
+  }
+  if (id === '30d') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M12 20V10M18 20V4M6 20v-4" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="3" y="3" width="7" height="7" />
+      <rect x="14" y="3" width="7" height="7" />
+      <rect x="14" y="14" width="7" height="7" />
+      <rect x="3" y="14" width="7" height="7" />
+    </svg>
+  );
+}
+
+/** 第二层视角图标：每条都是一条几何线，保持与范围层同一线宽。 */
+function LensIcon({ id }: { id: StatsLens }) {
+  switch (id) {
+    case 'timeline':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <line x1="3" y1="12" x2="14" y2="12" />
+          <line x1="3" y1="18" x2="18" y2="18" />
+        </svg>
+      );
+    case 'hourly':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <line x1="5" y1="20" x2="5" y2="9" />
+          <line x1="12" y1="20" x2="12" y2="4" />
+          <line x1="19" y1="20" x2="19" y2="13" />
+        </svg>
+      );
+    case 'tasks':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <circle cx="12" cy="12" r="8" />
+          <path d="M12 4v8h8" />
+        </svg>
+      );
+    case 'pause':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <circle cx="12" cy="12" r="9" />
+          <line x1="10" y1="9" x2="10" y2="15" />
+          <line x1="14" y1="9" x2="14" y2="15" />
+        </svg>
+      );
+    case 'compare':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <line x1="4" y1="20" x2="4" y2="11" />
+          <line x1="12" y1="20" x2="12" y2="5" />
+          <line x1="20" y1="20" x2="20" y2="14" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="3" width="7" height="7" />
+          <rect x="14" y="3" width="7" height="7" />
+          <rect x="14" y="14" width="7" height="7" />
+          <rect x="3" y="14" width="7" height="7" />
+        </svg>
+      );
+  }
 }

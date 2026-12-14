@@ -38,18 +38,25 @@ html[data-runtime='mobile-focus'] {
   --m-seg: 44px;
   --m-activity-bar: 64px;
 
-  /* 排印 */
-  --m-title-size: 28px;
-  --m-title-line: 36px;
-  --m-section-size: 18px;
-  --m-section-line: 26px;
+  /* 排印：移动端只保留 11 / 13 / 16 / 18 / 22 / 28 / 32 / 44 / 80 九档。
+     旧的 10 / 12 / 14 / 15 / 20 / 48px 已并入相邻档位，避免同一屏出现五种近似字号。 */
+  --m-caption-size: 11px;
+  --m-label-size: 13px;
   --m-body-size: 16px;
-  --m-body-line: 24px;
-  --m-aux-size: 13px;
-  --m-aux-line: 20px;
-  --m-nav-label-size: 12px;
-  --m-nav-label-line: 16px;
+  --m-section-size: 18px;
+  --m-heading-size: 22px;
+  --m-title-size: 28px;
+  --m-figure-size: 32px;
+  --m-display-size: 44px;
   --m-readout-size: 80px;
+
+  --m-title-line: 36px;
+  --m-section-line: 26px;
+  --m-body-line: 24px;
+  --m-aux-size: var(--m-label-size);
+  --m-aux-line: 20px;
+  --m-nav-label-size: var(--m-caption-size);
+  --m-nav-label-line: 16px;
 
   /* 语义色别名（全部沿用 --app-* token，跟随用户主题与强调色偏好） */
   --m-bg: rgb(var(--app-bg));
@@ -94,6 +101,8 @@ html[data-runtime='mobile-focus'] body {
   font-family: var(--font-ui);
   font-size: var(--m-body-size);
   line-height: var(--m-body-line);
+  /* 数字统一等宽：时间、计数与统计刷新时不跳位；字体档位只换字族，不换这条。 */
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -172,7 +181,7 @@ html[data-runtime='mobile-focus'] .eyebrow {
   margin: 0;
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   font-weight: 600;
   letter-spacing: 0.14em;
@@ -373,6 +382,36 @@ html[data-runtime='mobile-focus'] .app-navigation button.is-active {
 html[data-runtime='mobile-focus'] .app-navigation button:focus-visible {
   outline: 2px solid var(--m-accent);
   outline-offset: -2px;
+}
+
+/* 底部导航选中指示器：轨道与导航内容同宽，滑块宽度固定为一格。
+   位移只由 transform 承担（JS 用 WAAPI 跑 120ms），不写 left/width 过渡；
+   指示器不接收指针事件，四项 button 的命中区不变。 */
+html[data-runtime='mobile-focus'] .app-navigation-indicator-track {
+  position: fixed;
+  right: var(--m-2);
+  bottom: calc(var(--m-nav-space) - 2px);
+  left: var(--m-2);
+  z-index: 41;
+  height: 2px;
+  pointer-events: none;
+}
+
+html[data-runtime='mobile-focus'] .app-navigation-indicator {
+  display: block;
+  width: 25%;
+  height: 100%;
+  transform: translate3d(0, 0, 0);
+}
+
+html[data-runtime='mobile-focus'] .app-navigation-indicator::before {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 2px;
+  margin: 0 auto;
+  border-radius: 0 0 2px 2px;
+  background: var(--m-accent);
 }
 
 /* ---------- 版式助手 ---------- */
@@ -820,6 +859,11 @@ html[data-runtime='mobile-focus'] .m-sheet {
     font-size: var(--m-body-size);
   }
 
+  /* 侧栏导航没有底部滑块，隐藏固定轨道。 */
+  html[data-runtime='mobile-focus'] .app-navigation-indicator-track {
+    display: none;
+  }
+
   html[data-runtime='mobile-focus'] .mobile-main {
     grid-area: main;
     min-height: 0;
@@ -1155,6 +1199,11 @@ html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .timer-dial
   user-select: none;
 }
 
+/* 仪表内部的 font 简写会把 font-variant-numeric 重置回 normal，逐层补回等宽数字。 */
+html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .timer-dial * {
+  font-variant-numeric: tabular-nums;
+}
+
 html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .timer-dial.state-running {
   color: var(--m-accent);
 }
@@ -1192,7 +1241,7 @@ html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .analog-fac
 html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .instrument-chrome-label,
 html[data-runtime='mobile-focus'] .focus-console .mobile-timer-stage .instrument-chrome-state {
   color: var(--m-muted);
-  font-size: 10px;
+  font-size: var(--m-caption-size);
   letter-spacing: 0;
 }
 
@@ -1368,7 +1417,7 @@ html[data-runtime='mobile-focus'] .focus-console .ribbon-tools {
 html[data-runtime='mobile-focus'] .focus-console .ribbon-hint {
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 20px;
 }
 
@@ -1378,7 +1427,7 @@ html[data-runtime='mobile-focus'] .focus-console .ribbon-zoom {
   gap: var(--m-2);
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 20px;
 }
 
@@ -1495,7 +1544,7 @@ html[data-runtime='mobile-focus'] .focus-console .runtime-metric > span::before 
 html[data-runtime='mobile-focus'] .focus-console .runtime-metric > strong {
   color: var(--m-text);
   font-family: var(--font-number);
-  font-size: 20px;
+  font-size: var(--m-heading-size);
   line-height: 28px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -1597,7 +1646,7 @@ html[data-runtime='mobile-focus'] .focus-console .focus-command-notice {
   color: var(--m-text);
   background: var(--m-surface-2);
   border-radius: var(--m-r-sm);
-  font-size: 13px;
+  font-size: var(--m-label-size);
   line-height: 20px;
 }
 
@@ -1805,7 +1854,7 @@ html[data-runtime='mobile-focus'] .focus-console .focus-sheet-name-apply {
   background: var(--m-accent);
   color: var(--m-accent-fg);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   cursor: pointer;
   transition: opacity 100ms ease;
@@ -1951,7 +2000,7 @@ html[data-runtime='mobile-focus'] .focus-console .focus-task-clear {
   }
 
   html[data-runtime='mobile-focus'] .focus-console .mobile-chronograph-readout {
-    font-size: 44px;
+    font-size: var(--m-display-size);
   }
 
   html[data-runtime='mobile-focus'] .focus-console .ribbon-canvas-wrap {
@@ -2017,7 +2066,7 @@ html[data-runtime='mobile-focus'] .mobile-workspace .task-browser .task-summary-
   margin: 0;
   color: var(--m-text);
   font-family: var(--font-number);
-  font-size: 32px;
+  font-size: var(--m-figure-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -2426,7 +2475,7 @@ html[data-runtime='mobile-focus'] .mobile-workspace .task-browser .task-project-
   flex: 0 0 auto;
   margin: 0;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   letter-spacing: 0.08em;
   line-height: var(--m-nav-label-line);
@@ -2445,7 +2494,7 @@ html[data-runtime='mobile-focus']
   background: transparent;
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   font-variant-numeric: tabular-nums;
   line-height: var(--m-nav-label-line);
 }
@@ -2775,7 +2824,7 @@ html[data-runtime='mobile-focus'] .mobile-workspace .task-browser > .task-snapsh
   border-radius: 0;
   background: transparent;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: var(--m-nav-label-line);
   box-shadow: none;
 }
@@ -2867,7 +2916,7 @@ html[data-runtime='mobile-focus'] .mobile-workspace .task-browser .task-sheet-he
 
 html[data-runtime='mobile-focus'] .mobile-workspace .task-browser .task-selection-kicker {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   letter-spacing: 0.08em;
   line-height: var(--m-nav-label-line);
@@ -3822,7 +3871,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-primary-label {
   margin: 0 0 var(--m-1);
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -3833,7 +3882,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-primary-value {
   margin: 0;
   color: var(--m-text);
   font-family: var(--font-number);
-  font-size: 44px;
+  font-size: var(--m-display-size);
   line-height: 48px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -3851,7 +3900,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-primary-note {
 
 @media (min-width: 1040px) {
   html[data-runtime='mobile-focus'] .dashboard-view .dashboard-primary-value {
-    font-size: 48px;
+    font-size: var(--m-display-size);
     line-height: 52px;
   }
 }
@@ -3898,7 +3947,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-summary-item > dd {
   margin: 0;
   color: var(--m-text);
   font-family: var(--font-number);
-  font-size: 20px;
+  font-size: var(--m-heading-size);
   line-height: 26px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -3949,7 +3998,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-group-label {
   margin: 0 0 var(--m-3);
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -4049,7 +4098,7 @@ html[data-runtime='mobile-focus']
 html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend > button > small {
   color: var(--m-muted);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -4316,7 +4365,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .selected-day-summary > div:fi
 
 html[data-runtime='mobile-focus'] .dashboard-view .selected-day-summary > div:first-child > span {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -4342,7 +4391,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .selected-day-summary > dl > d
 
 html[data-runtime='mobile-focus'] .dashboard-view .selected-day-summary dt {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -4426,7 +4475,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-periods > span {
   top: 0;
   overflow: hidden;
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   text-align: center;
   white-space: nowrap;
@@ -4446,7 +4495,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-map-axis > span {
   transform: translateX(-50%);
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   font-variant-numeric: tabular-nums;
 }
@@ -4495,7 +4544,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-lane-label {
 html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-lane-label > strong {
   color: var(--m-text);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   font-weight: 600;
 }
@@ -4503,7 +4552,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-lane-label > stron
 html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-lane-label > small {
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   font-variant-numeric: tabular-nums;
 }
@@ -4578,7 +4627,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-now > span {
   background: var(--m-bg);
   color: var(--m-accent);
   font-family: var(--font-number);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -4633,7 +4682,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .timeline-interval-choice.gap 
 
 html[data-runtime='mobile-focus'] .dashboard-view .timeline-interval-choice > span {
   font-family: var(--font-number);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
@@ -4642,7 +4691,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .timeline-interval-choice > sm
   max-width: 100%;
   overflow: hidden;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4689,7 +4738,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-timeline-detail-headin
 
 html[data-runtime='mobile-focus'] .dashboard-view .mobile-timeline-detail-heading > div > span {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -4757,7 +4806,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-timeline-task-details 
 html[data-runtime='mobile-focus'] .dashboard-view .mobile-timeline-task-details > li > strong {
   flex: 0 0 auto;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-weight: 600;
 }
@@ -4766,7 +4815,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-timeline-detail-note,
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-ledger-caption {
   margin: 0;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 18px;
 }
 
@@ -4783,7 +4832,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .chart-legend > span {
   align-items: center;
   gap: var(--m-1);
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
 }
 
@@ -5093,7 +5142,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .summary-metric {
 
 html[data-runtime='mobile-focus'] .dashboard-view .summary-metric > span {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -5149,7 +5198,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .ledger-day-heading > h3 {
 html[data-runtime='mobile-focus'] .dashboard-view .ledger-day-heading > span {
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
@@ -5199,7 +5248,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .session-main > small {
   overflow: hidden;
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5229,7 +5278,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .session-duration > small {
   overflow: hidden;
   max-width: 100%;
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5283,7 +5332,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .detail-metric {
 
 html[data-runtime='mobile-focus'] .dashboard-view .detail-metric > span {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -5309,7 +5358,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .detail-meta {
   flex-wrap: wrap;
   gap: var(--m-1) var(--m-3);
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -5352,7 +5401,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .timeline-row.type-pause .time
 html[data-runtime='mobile-focus'] .dashboard-view .timeline-time {
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
@@ -5373,7 +5422,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .timeline-title > strong {
 html[data-runtime='mobile-focus'] .dashboard-view .timeline-title > small {
   overflow: hidden;
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5381,7 +5430,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .timeline-title > small {
 
 html[data-runtime='mobile-focus'] .dashboard-view .timeline-link {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -5446,7 +5495,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .ledger-footer {
   padding-top: var(--m-3);
   border-top: 1px solid var(--m-border);
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -5501,7 +5550,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-map-grid > i.night
 html[data-runtime='mobile-focus'] .dashboard-view .mobile-day-map-axis > span {
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 16px;
 }
 
@@ -5544,7 +5593,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs {
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-tabs > button {
   min-height: var(--m-seg);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-weight: 500;
 }
@@ -5559,7 +5608,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero .dashboard-pri
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hero .dashboard-primary-value {
-  font-size: 44px;
+  font-size: var(--m-display-size);
   line-height: 48px;
   font-weight: 650;
 }
@@ -5590,7 +5639,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-summary-item {
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-summary-item > strong {
   color: var(--m-text);
   font-family: var(--font-number);
-  font-size: 20px;
+  font-size: var(--m-heading-size);
   line-height: 26px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -5662,7 +5711,7 @@ html[data-runtime='mobile-focus']
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .daily-ledger-trend > button > small {
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 16px;
 }
 
@@ -5690,7 +5739,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hours-legend > span
   align-items: center;
   gap: var(--m-1);
   color: var(--m-muted);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 16px;
 }
 
@@ -5744,7 +5793,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-hour-labels {
   justify-content: space-between;
   color: var(--m-muted);
   font-family: var(--font-number);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
@@ -5887,7 +5936,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dash-streak {
   margin: var(--m-2) 0 0;
   color: var(--m-accent);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--m-label-size);
   line-height: 18px;
   font-weight: 600;
 }
@@ -5899,7 +5948,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dash-streak[data-active='fals
 
 html[data-runtime='mobile-focus'] .dashboard-view .dash-streak-hint {
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   font-weight: 400;
 }
 
@@ -5924,12 +5973,12 @@ html[data-runtime='mobile-focus'] .dashboard-view .dash-metrics .dashboard-summa
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dash-metrics .dashboard-summary-item > strong {
-  font-size: 22px;
+  font-size: var(--m-heading-size);
   line-height: 26px;
 }
 
 html[data-runtime='mobile-focus'] .dashboard-view .dash-metrics .dashboard-summary-item > span {
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -5950,7 +5999,7 @@ html[data-runtime='mobile-focus'] .dashboard-view .dashboard-band.dashboard-hour
 html[data-runtime='mobile-focus'] .dashboard-view .dashboard-band .dashboard-group-label {
   margin: 0 0 10px;
   color: var(--m-text);
-  font-size: 13px;
+  font-size: var(--m-label-size);
   line-height: 18px;
   font-weight: 600;
   letter-spacing: 0;
@@ -6130,7 +6179,7 @@ html[data-runtime='mobile-focus'] .settings-offline-badge {
   border-radius: var(--m-r-sm);
   background: var(--m-surface-2);
   color: var(--m-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   font-weight: 600;
 }
@@ -7140,7 +7189,7 @@ html[data-runtime='mobile-focus'] .tt-appbar-title {
   min-width: 0;
   margin: 0 0 0 6px;
   overflow: hidden;
-  font-size: 20px;
+  font-size: var(--m-heading-size);
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -0.2px;
@@ -7167,13 +7216,13 @@ html[data-runtime='mobile-focus'] .tt-group-title {
   gap: 6px;
   margin: 0;
   padding: 14px 16px 6px;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   font-weight: 500;
   color: var(--tt-secondary);
 }
 
 html[data-runtime='mobile-focus'] .tt-group-count {
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7255,7 +7304,7 @@ html[data-runtime='mobile-focus'] .tt-row-main {
 
 html[data-runtime='mobile-focus'] .tt-row-title {
   overflow: hidden;
-  font-size: 16px;
+  font-size: var(--m-body-size);
   line-height: 22px;
   color: var(--tt-text);
   text-overflow: ellipsis;
@@ -7277,7 +7326,7 @@ html[data-runtime='mobile-focus'] .tt-ancestor-head {
   margin: 0;
   padding: 12px 16px 4px 52px;
   color: var(--tt-muted);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
 }
 
@@ -7290,14 +7339,14 @@ html[data-runtime='mobile-focus'] .tt-ancestor-name {
 
 html[data-runtime='mobile-focus'] .tt-ancestor-state {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   opacity: 0.75;
 }
 
 html[data-runtime='mobile-focus'] .tt-row-tags {
   display: inline-flex;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
   white-space: nowrap;
 }
@@ -7312,7 +7361,7 @@ html[data-runtime='mobile-focus'] .tt-subtasks-icon {
 
 html[data-runtime='mobile-focus'] .tt-row-due {
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   line-height: 20px;
   color: var(--tt-secondary);
 }
@@ -7388,12 +7437,12 @@ html[data-runtime='mobile-focus'] .tt-empty {
 
 html[data-runtime='mobile-focus'] .tt-empty p {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--m-body-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-empty-hint {
   margin-top: 8px !important;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   opacity: 0.8;
 }
 
@@ -7409,7 +7458,7 @@ html[data-runtime='mobile-focus'] .tt-error {
   border-radius: 12px;
   background: rgba(23, 24, 26, 0.86);
   color: rgb(255 255 255);
-  font-size: 13px;
+  font-size: var(--m-label-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-error {
@@ -7447,7 +7496,7 @@ html[data-runtime='mobile-focus'] .tt-drawer {
 
 html[data-runtime='mobile-focus'] .tt-drawer-title {
   margin: 8px 8px 12px;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--tt-muted);
@@ -7463,7 +7512,7 @@ html[data-runtime='mobile-focus'] .tt-drawer-item {
   border-radius: 10px;
   background: none;
   color: var(--tt-text);
-  font-size: 15px;
+  font-size: var(--m-body-size);
   text-align: left;
   cursor: pointer;
 }
@@ -7489,7 +7538,7 @@ html[data-runtime='mobile-focus'] .tt-drawer-dot {
 
 html[data-runtime='mobile-focus'] .tt-drawer-count {
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7504,7 +7553,7 @@ html[data-runtime='mobile-focus'] .tt-drawer-add {
   border-radius: 10px;
   background: none;
   color: var(--tt-accent);
-  font-size: 15px;
+  font-size: var(--m-body-size);
   cursor: pointer;
 }
 
@@ -7533,14 +7582,14 @@ html[data-runtime='mobile-focus'] .tt-menu button {
   border-radius: 10px;
   background: none;
   color: var(--tt-text);
-  font-size: 16px;
+  font-size: var(--m-body-size);
   text-align: left;
   cursor: pointer;
 }
 
 html[data-runtime='mobile-focus'] .tt-menu-meta {
   margin: 8px 12px 6px;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7587,7 +7636,7 @@ html[data-runtime='mobile-focus'] .tt-composer-select {
   white-space: nowrap;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7609,7 +7658,7 @@ html[data-runtime='mobile-focus'] .tt-composer-submit {
   border-radius: 20px;
   background: var(--tt-accent);
   color: rgb(255 255 255);
-  font-size: 15px;
+  font-size: var(--m-body-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -7656,7 +7705,7 @@ html[data-runtime='mobile-focus'] .tt-detail-list {
   align-items: center;
   gap: 8px;
   overflow: hidden;
-  font-size: 15px;
+  font-size: var(--m-body-size);
   color: var(--tt-text);
   white-space: nowrap;
 }
@@ -7667,7 +7716,7 @@ html[data-runtime='mobile-focus'] .tt-detail-move {
   border: 0;
   background: none;
   color: var(--tt-muted);
-  font-size: 16px;
+  font-size: var(--m-body-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-detail-done {
@@ -7677,7 +7726,7 @@ html[data-runtime='mobile-focus'] .tt-detail-done {
   border-radius: 17px;
   background: rgb(var(--app-accent, 97 127 222) / 0.12);
   color: var(--tt-accent);
-  font-size: 14px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -7701,7 +7750,7 @@ html[data-runtime='mobile-focus'] .tt-detail-date-copy {
 }
 
 html[data-runtime='mobile-focus'] .tt-detail-date-main {
-  font-size: 16px;
+  font-size: var(--m-body-size);
   color: var(--tt-text);
 }
 
@@ -7710,12 +7759,12 @@ html[data-runtime='mobile-focus'] .tt-detail-date-main[data-overdue='true'] {
 }
 
 html[data-runtime='mobile-focus'] .tt-detail-date-sub {
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   color: var(--tt-muted);
 }
 
 html[data-runtime='mobile-focus'] .tt-detail-due {
-  font-size: 15px;
+  font-size: var(--m-body-size);
   color: var(--tt-muted);
 }
 
@@ -7727,7 +7776,7 @@ html[data-runtime='mobile-focus'] .tt-detail-head-title {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 15px;
+  font-size: var(--m-body-size);
   color: var(--tt-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7738,7 +7787,7 @@ html[data-runtime='mobile-focus'] .tt-detail-parent {
   align-items: center;
   gap: 4px;
   margin: 7px 0 8px 10px;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   color: var(--tt-secondary);
 }
 
@@ -7751,7 +7800,7 @@ html[data-runtime='mobile-focus'] .tt-detail-parent-name {
 html[data-runtime='mobile-focus'] .tt-detail-title {
   margin: 0 0 10px 10px;
   padding: 7px 0;
-  font-size: 22px;
+  font-size: var(--m-heading-size);
   font-weight: 700;
   line-height: 1.4;
   color: var(--tt-text);
@@ -7763,7 +7812,7 @@ html[data-runtime='mobile-focus'] .tt-detail-tags {
   gap: 8px;
   margin: 8px 0 16px 6px;
   padding: 2px;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7789,7 +7838,7 @@ html[data-runtime='mobile-focus'] .tt-detail-subtasks li {
 html[data-runtime='mobile-focus'] .tt-detail-subtask-title {
   flex: 1 1 auto;
   overflow: hidden;
-  font-size: 16px;
+  font-size: var(--m-body-size);
   color: var(--tt-text);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7811,7 +7860,7 @@ html[data-runtime='mobile-focus'] .tt-detail-start {
   border-radius: 23px;
   background: var(--tt-accent);
   color: rgb(255 255 255);
-  font-size: 16px;
+  font-size: var(--m-body-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -7821,7 +7870,7 @@ html[data-runtime='mobile-focus'] .tt-detail-start:disabled {
 }
 
 html[data-runtime='mobile-focus'] .tt-detail-meta {
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-muted);
 }
 
@@ -7844,7 +7893,7 @@ html[data-runtime='mobile-focus'] .app-navigation button {
   padding: 0;
   border-radius: 12px;
   color: var(--tt-secondary);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   font-weight: 500;
 }
 
@@ -7864,7 +7913,7 @@ html[data-runtime='mobile-focus'] .app-navigation button span {
 html[data-runtime='mobile-focus'] .app-navigation button.is-active span {
   visibility: visible;
   opacity: 1;
-  font-size: 14px;
+  font-size: var(--m-label-size);
 }
 
 html[data-runtime='mobile-focus'] .app-navigation button.is-active {
@@ -7895,7 +7944,7 @@ html[data-runtime='mobile-focus'] .tt-swipe-actions {
   align-items: center;
   justify-content: space-between;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   font-weight: 500;
   color: rgb(255 255 255);
   pointer-events: none;
@@ -7939,7 +7988,7 @@ html[data-runtime='mobile-focus'] .tt-detail-title-input {
   background: none;
   color: var(--tt-text);
   font-family: inherit;
-  font-size: 22px;
+  font-size: var(--m-heading-size);
   font-weight: 700;
   line-height: 1.4;
 }
@@ -7951,7 +8000,7 @@ html[data-runtime='mobile-focus'] .tt-detail-title-input:focus-visible {
 
 html[data-runtime='mobile-focus'] .tt-detail-error {
   margin: 0 0 8px 10px;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-red);
 }
 
@@ -7970,7 +8019,7 @@ html[data-runtime='mobile-focus'] .tt-chip {
   background: none;
   color: var(--tt-secondary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   cursor: pointer;
 }
 
@@ -8007,7 +8056,7 @@ html[data-runtime='mobile-focus'] .tt-detail-delete {
   background: none;
   color: var(--tt-red);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   cursor: pointer;
 }
 
@@ -8089,7 +8138,7 @@ html[data-runtime='mobile-focus'] .settings-account-avatar {
   border-radius: 22px;
   background: rgb(var(--app-accent, 97 127 222) / 0.14);
   color: var(--tt-accent);
-  font-size: 18px;
+  font-size: var(--m-section-size);
   font-weight: 600;
 }
 
@@ -8103,7 +8152,7 @@ html[data-runtime='mobile-focus'] .settings-account-body {
 
 html[data-runtime='mobile-focus'] .settings-account-name {
   overflow: hidden;
-  font-size: 16px;
+  font-size: var(--m-body-size);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8111,7 +8160,7 @@ html[data-runtime='mobile-focus'] .settings-account-name {
 
 html[data-runtime='mobile-focus'] .settings-account-meta {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8141,7 +8190,7 @@ html[data-runtime='mobile-focus'] .tt-toast {
   border-radius: 12px;
   background: rgb(38 38 38);
   color: rgb(255 255 255);
-  font-size: 13px;
+  font-size: var(--m-label-size);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
   animation: tt-undo-in 160ms ease-out;
 }
@@ -8173,7 +8222,7 @@ html[data-runtime='mobile-focus'] .tt-undo-action {
   background: none;
   color: rgb(140 170 255);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -8199,7 +8248,7 @@ html[data-runtime='mobile-focus'] .tt-undo-action {
 /* 行内状态：本机已保存 / 已同步 / 同步失败，不打断行内点击。 */
 html[data-runtime='mobile-focus'] .tt-row-status {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   line-height: 16px;
   color: var(--tt-secondary);
   white-space: nowrap;
@@ -8250,7 +8299,7 @@ html[data-runtime='mobile-focus'] .tt-appbar-text {
   background: none;
   color: var(--tt-accent);
   font-family: inherit;
-  font-size: 15px;
+  font-size: var(--m-body-size);
   font-weight: 500;
   cursor: pointer;
 }
@@ -8291,7 +8340,7 @@ html[data-runtime='mobile-focus'] .tt-search-input {
   appearance: none;
   color: var(--tt-text);
   font-family: inherit;
-  font-size: 16px;
+  font-size: var(--m-body-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-search-input:focus {
@@ -8346,7 +8395,7 @@ html[data-runtime='mobile-focus'] .tt-batch-head {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  font-size: 13px;
+  font-size: var(--m-label-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-batch-count {
@@ -8360,7 +8409,7 @@ html[data-runtime='mobile-focus'] .tt-batch-busy {
 html[data-runtime='mobile-focus'] .tt-batch-error {
   margin: 8px 0 0;
   color: rgb(255 170 166);
-  font-size: 12px;
+  font-size: var(--m-label-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-batch-actions {
@@ -8378,7 +8427,7 @@ html[data-runtime='mobile-focus'] .tt-batch-action {
   background: none;
   color: rgb(255 255 255);
   font-family: inherit;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -8405,7 +8454,7 @@ html[data-runtime='mobile-focus'] .tt-batch-move {
 
 html[data-runtime='mobile-focus'] .tt-batch-move-title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: rgba(255, 255, 255, 0.72);
 }
 
@@ -8424,7 +8473,7 @@ html[data-runtime='mobile-focus'] .tt-batch-move-item {
   background: rgba(255, 255, 255, 0.1);
   color: rgb(255 255 255);
   font-family: inherit;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   cursor: pointer;
 }
 
@@ -8439,7 +8488,7 @@ html[data-runtime='mobile-focus'] .tt-batch-notice {
   border-radius: 10px;
   background: rgba(23, 24, 26, 0.86);
   color: rgb(255 255 255);
-  font-size: 12px;
+  font-size: var(--m-label-size);
   text-align: center;
 }
 
@@ -8460,7 +8509,7 @@ html[data-runtime='mobile-focus'] .tt-subtask-input {
   background: var(--tt-bg);
   color: var(--tt-text);
   font-family: inherit;
-  font-size: 16px;
+  font-size: var(--m-body-size);
 }
 
 html[data-runtime='mobile-focus'] .tt-subtask-input:focus {
@@ -8476,7 +8525,7 @@ html[data-runtime='mobile-focus'] .tt-subtask-add {
   background: var(--tt-accent);
   color: rgb(255 255 255);
   font-family: inherit;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -8487,7 +8536,7 @@ html[data-runtime='mobile-focus'] .tt-subtask-add:disabled {
 }
 
 html[data-runtime='mobile-focus'] .tt-subtask-error {
-  font-size: 12px;
+  font-size: var(--m-label-size);
   color: var(--tt-red);
 }
 
@@ -8511,7 +8560,7 @@ html[data-runtime='mobile-focus'] .tt-row-select {
   background: none;
   color: var(--tt-muted);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   cursor: pointer;
 }
 
@@ -8540,7 +8589,7 @@ html[data-runtime='mobile-focus'] .tt-empty-action {
   background: none;
   color: var(--tt-accent);
   font-family: inherit;
-  font-size: 14px;
+  font-size: var(--m-label-size);
   cursor: pointer;
 }
 
@@ -8553,7 +8602,7 @@ html[data-runtime='mobile-focus'] .tt-composer-cancel {
   background: none;
   color: var(--tt-secondary);
   font-family: inherit;
-  font-size: 15px;
+  font-size: var(--m-body-size);
   cursor: pointer;
 }
 
@@ -8582,7 +8631,7 @@ html[data-runtime='mobile-focus'] .app-navigation button {
   border-radius: 0;
   background: none;
   color: var(--tt-secondary);
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   line-height: 14px;
   font-weight: 500;
   transition: color 120ms ease;
@@ -8602,7 +8651,7 @@ html[data-runtime='mobile-focus'] .app-navigation button svg {
 html[data-runtime='mobile-focus'] .app-navigation button span {
   visibility: visible;
   opacity: 1;
-  font-size: 11px;
+  font-size: var(--m-caption-size);
 }
 
 html[data-runtime='mobile-focus'] .app-navigation button.is-active {
@@ -8616,7 +8665,7 @@ html[data-runtime='mobile-focus'] .app-navigation button.is-active svg {
 }
 
 html[data-runtime='mobile-focus'] .app-navigation button.is-active span {
-  font-size: 11px;
+  font-size: var(--m-caption-size);
   font-weight: 600;
 }
 
@@ -8639,7 +8688,7 @@ html[data-runtime='mobile-focus'] .tt-chip {
   background: none;
   color: var(--tt-secondary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--m-label-size);
   line-height: 1;
   cursor: pointer;
   transition:
@@ -8660,7 +8709,7 @@ html[data-runtime='mobile-focus'] .tt-chip:active {
 }
 
 html[data-runtime='mobile-focus'] .tt-chip-count {
-  font-size: 12px;
+  font-size: var(--m-label-size);
   font-variant-numeric: tabular-nums;
   opacity: 0.7;
 }
@@ -8673,7 +8722,7 @@ html[data-runtime='mobile-focus'] .tt-group + .tt-group {
 html[data-runtime='mobile-focus'] .tt-group-title {
   justify-content: space-between;
   padding: 12px 18px 6px;
-  font-size: 12px;
+  font-size: var(--m-label-size);
   letter-spacing: 0.02em;
 }
 
@@ -8734,11 +8783,779 @@ html[data-runtime='mobile-focus'] .tt-row-meta:empty {
   display: none;
 }
 
-/* ===== 视图切换（v1.11.7）：瞬时切换，不做任何整页动画 =====
- * v1.11.1 在这里给 .mobile-workspace 挂了 view-transition-name，靠 View Transitions
- * 做整屏交叉淡入。实测（412×915、DPR 2.625）每次切页 finished 要 266–303ms：
- * 合成器要把整屏栅格化两次，手机上读起来就是「卡一下、又在重新加载」。
- * 标签栏切页本来就该像系统标签页一样立刻换，所以快照与缓动全部删除。
- * 内容进入的观感交给各页面自己用 ≤120ms 的透明度变化处理，不再动整棵子树。 */
+/* ===== 视图切换：display 瞬时切换 + 进入 pane 的 120ms opacity 淡入 =====
+ * v1.11.1 的 View Transitions 整屏快照要栅格化两次、finished 266–303ms，
+ * 已被 v1.11.7 删除，不再回退。现在切页仍是同一次提交里的 display 切换；
+ * MobileApp 只给进入的 .mobile-view-pane 补 120ms opacity 淡入（重排留在 rAF 前一帧），
+ * header 与底部导航不参与。 */
 
 /* ===== END SECTION: TASKS-TICKTICK ===== */
+
+/* ===== SECTION: CONNECTION-SHEET (mobile-pair) =====
+ * 多端同步 sheet：8pt 栅格、16 圆角、48 命中、22/15/14/12 字阶。
+ * 配对/设备操作全部用实色面和 1px 边界，只允许 color / opacity 120ms；
+ * 旧表给 .sheet-close / .account-device-row 的省略号与近似字号在这里统一压回。 */
+html[data-runtime='mobile-focus'] .connection-sheet-scrim {
+  background: rgb(var(--app-scrim) / 0.32);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet.account-sheet {
+  /* 用户本轮指定这个弹层保留 22/15/14/12 四档，不并入全局九档字阶。 */
+  --m-pairing-title-size: 22px;
+  --m-pairing-copy-size: 15px;
+  --m-pairing-meta-size: 14px;
+  --m-pairing-caption-size: 12px;
+  --m-pairing-space: 8px;
+  --m-pairing-pad: 16px;
+  --m-pairing-radius: 16px;
+  width: min(100%, 560px);
+  max-height: min(88dvh, 720px);
+  padding: var(--m-pairing-pad) var(--m-pairing-pad)
+    calc(var(--m-pairing-pad) + var(--fl-edge-bottom));
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface);
+  box-shadow: none;
+  color: var(--m-text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transition:
+    opacity 120ms ease,
+    color 120ms ease;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--m-pairing-space);
+  margin-bottom: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .eyebrow {
+  margin: 0 0 var(--m-pairing-space);
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.5;
+  letter-spacing: 0.08em;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet h2 {
+  margin: 0;
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: var(--m-pairing-title-size);
+  line-height: 1.35;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .sheet-close {
+  width: var(--m-hit);
+  height: var(--m-hit);
+  min-width: var(--m-hit);
+  min-height: var(--m-hit);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-title-size);
+  line-height: 1;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet button,
+html[data-runtime='mobile-focus'] .connection-sheet input {
+  transition:
+    opacity 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+/* perf-quiet.css 用 !important 把移动端所有 transition 压到 1ms；配对 sheet 是本轮
+   明确要求 120ms 色彩/透明度反馈的弹层，用更高特指度把它恢复到 120ms。 */
+html[data-runtime='mobile-focus'] .connection-sheet,
+html[data-runtime='mobile-focus'] .connection-sheet * {
+  transition-duration: 120ms !important;
+  transition-delay: 0ms !important;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .primary-button:active {
+  transform: none;
+}
+
+/* 同步状态 + 本机身份 */
+html[data-runtime='mobile-focus'] .connection-status {
+  display: grid;
+  gap: var(--m-pairing-space);
+  margin-top: 0;
+  padding: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-head strong {
+  color: var(--m-text);
+  font-size: var(--m-pairing-title-size);
+  line-height: 1.35;
+}
+
+html[data-runtime='mobile-focus'] .connection-status-dot {
+  width: var(--m-pairing-space);
+  height: var(--m-pairing-space);
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--m-muted);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-dot.tone-ok {
+  background: var(--m-accent);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-dot.tone-warning {
+  background: var(--m-pause);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-dot.tone-danger {
+  background: var(--m-danger);
+}
+
+html[data-runtime='mobile-focus'] .connection-status-space {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-status p {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-identity {
+  display: grid;
+  gap: var(--m-pairing-space);
+  margin-top: 0;
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .connection-identity-line {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-identity-line > span {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-identity-line > strong {
+  color: var(--m-text);
+  font-size: var(--m-pairing-copy-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-identity > small {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* 扫码 / 输入码 */
+html[data-runtime='mobile-focus'] .connection-pairing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--m-pairing-space);
+  margin-top: var(--m-pairing-space);
+  padding: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-heading {
+  display: grid;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing h3 {
+  margin: 0;
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: var(--m-pairing-title-size);
+  line-height: 1.35;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-eyebrow {
+  margin: 0 0 var(--m-pairing-space);
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.5;
+  letter-spacing: 0.08em;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-copy {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-copy-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--m-pairing-space);
+  margin-top: 0;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-entry label {
+  color: var(--m-text);
+  font-size: var(--m-pairing-meta-size);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-input-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-entry input {
+  width: 0;
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--m-control);
+  flex: 1 1 0;
+  padding: 0 var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface);
+  color: var(--m-text);
+  font-family: var(--font-number);
+  font-size: var(--m-pairing-title-size);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+html[data-runtime='mobile-focus'] .connection-status,
+html[data-runtime='mobile-focus'] .connection-scan,
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer,
+html[data-runtime='mobile-focus'] .connection-sheet .sheet-secondary-actions {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-heading,
+html[data-runtime='mobile-focus'] .connection-pairing-copy,
+html[data-runtime='mobile-focus'] .connection-pairing-state > *,
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-entry > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-entry input:disabled {
+  opacity: 0.6;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-scan {
+  display: inline-flex;
+  min-width: 88px;
+  min-height: var(--m-control);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--m-1);
+  padding: 0 var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: var(--m-pairing-meta-size);
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-scan svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-scan-input {
+  display: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-hint {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.55;
+  text-align: left;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-hint.is-problem {
+  color: var(--m-danger);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-state {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--m-pairing-space);
+  min-height: var(--m-hit);
+  padding: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-state strong {
+  color: var(--m-text);
+  font-size: var(--m-pairing-copy-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-state span {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-state.tone-danger {
+  border-color: var(--m-danger);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-state.tone-danger strong {
+  color: var(--m-danger);
+}
+
+html[data-runtime='mobile-focus'] .connection-pairing-again {
+  justify-self: start;
+  min-height: var(--m-hit);
+  padding: 0 var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-text);
+  font-size: var(--m-pairing-meta-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .connection-pairing-submit {
+  display: inline-flex;
+  width: 100%;
+  min-height: var(--m-control);
+  align-items: center;
+  justify-content: center;
+  margin-top: 0;
+  border: 1px solid transparent;
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-accent);
+  color: var(--m-accent-fg);
+  font-family: var(--font-ui);
+  font-size: var(--m-pairing-copy-size);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .connection-pairing-submit:disabled {
+  opacity: 0.45;
+}
+
+/* 扫码模式只保留取景与回退操作，392×894 首屏不滚动即可完整看到 1:1 取景框。 */
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .connection-status,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-sheet-notice,
+html[data-runtime='mobile-focus']
+  .connection-sheet.is-scanning
+  > .connection-pairing
+  > .connection-pairing-heading,
+html[data-runtime='mobile-focus']
+  .connection-sheet.is-scanning
+  > .connection-pairing
+  > .connection-pairing-copy,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-pairing-entry > label,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .connection-pairing-input-row,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-pairing-hint,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .connection-pairing-state,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .connection-pairing-submit,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-pairing-offer,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-refresh-pairing,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-device-roster,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .sheet-secondary-actions,
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .account-sheet-local {
+  display: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-heading h3 {
+  margin: 0;
+  color: var(--m-text);
+  font-family: var(--font-ui);
+  font-size: var(--m-pairing-title-size);
+  line-height: 1.35;
+  font-weight: 650;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet.is-scanning .connection-pairing {
+  gap: var(--m-pairing-space);
+  margin-top: var(--m-pairing-pad);
+}
+
+/* 扫码取景：固定 1:1 框，四角只用 2px 强调色边界，不加遮罩、模糊或渐变。 */
+html[data-runtime='mobile-focus'] .connection-scan {
+  display: grid;
+  min-width: 0;
+  gap: var(--m-pairing-pad);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-stage {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  object-fit: cover;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-corner {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border: 0 solid var(--m-accent);
+  pointer-events: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-corner.is-tl {
+  top: var(--m-pairing-pad);
+  left: var(--m-pairing-pad);
+  border-top-width: 2px;
+  border-left-width: 2px;
+  border-top-left-radius: var(--m-r-sm);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-corner.is-tr {
+  top: var(--m-pairing-pad);
+  right: var(--m-pairing-pad);
+  border-top-width: 2px;
+  border-right-width: 2px;
+  border-top-right-radius: var(--m-r-sm);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-corner.is-bl {
+  bottom: var(--m-pairing-pad);
+  left: var(--m-pairing-pad);
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+  border-bottom-left-radius: var(--m-r-sm);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-corner.is-br {
+  right: var(--m-pairing-pad);
+  bottom: var(--m-pairing-pad);
+  border-right-width: 2px;
+  border-bottom-width: 2px;
+  border-bottom-right-radius: var(--m-r-sm);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--m-pairing-pad);
+  background: var(--m-surface-2);
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.55;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-problem {
+  margin: 0;
+  color: var(--m-danger);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-hint {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-scan-actions button {
+  min-width: 0;
+  min-height: var(--m-hit);
+  flex: 1 1 auto;
+  padding: 0 var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-text);
+  font-size: var(--m-pairing-meta-size);
+  font-weight: 600;
+}
+
+/* 本机配对码（反向配对仍保留） */
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer {
+  display: grid;
+  justify-items: center;
+  gap: var(--m-pairing-space);
+  margin-top: var(--m-pairing-pad);
+  padding: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+  box-shadow: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer span,
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer small {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.5;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer strong {
+  color: var(--m-accent);
+  font-family: var(--font-number);
+  font-size: var(--m-pairing-title-size);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-pairing-offer > button {
+  min-height: var(--m-hit);
+  padding: 0 var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-text);
+  font-size: var(--m-pairing-meta-size);
+  font-weight: 600;
+}
+
+html[data-runtime='mobile-focus']
+  .connection-sheet
+  .account-pairing-offer
+  + .account-refresh-pairing {
+  margin-top: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-refresh-pairing {
+  width: 100%;
+  min-height: var(--m-hit);
+  margin-top: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+  font-weight: 600;
+}
+
+/* 设备列表 */
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-roster {
+  margin-top: var(--m-pairing-pad);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-roster-heading,
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-more > summary {
+  min-height: var(--m-hit);
+  font-size: var(--m-pairing-meta-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-roster-heading strong {
+  font-size: var(--m-pairing-copy-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--m-pairing-space);
+  min-height: var(--m-row);
+  padding: var(--m-pairing-space) 0;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-row.is-current {
+  padding: var(--m-pairing-space);
+  border-radius: var(--m-pairing-radius);
+  background: var(--m-surface-2);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-copy {
+  display: grid;
+  min-width: 0;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-copy strong {
+  overflow: visible;
+  color: var(--m-text);
+  font-size: var(--m-pairing-copy-size);
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-copy span {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.45;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-copy small {
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--m-pairing-space);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-actions button {
+  display: grid;
+  width: var(--m-hit);
+  min-width: var(--m-hit);
+  height: var(--m-hit);
+  min-height: var(--m-hit);
+  flex: 0 0 var(--m-hit);
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-muted);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-actions button:disabled {
+  opacity: 0.45;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-actions button svg {
+  width: 18px;
+  height: 18px;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-current {
+  padding: var(--m-pairing-space);
+  border-radius: 999px;
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  font-size: var(--m-pairing-caption-size);
+  font-weight: 700;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-more > summary svg {
+  transition: none;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-device-reason {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-caption-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .sheet-secondary-actions {
+  display: grid;
+  gap: var(--m-pairing-space);
+  margin-top: var(--m-pairing-pad);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .sheet-secondary-actions button {
+  min-height: var(--m-hit);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-sheet-local {
+  width: 100%;
+  min-height: var(--m-hit);
+  margin-top: var(--m-pairing-pad);
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-pairing-radius);
+  background: transparent;
+  color: var(--m-muted);
+  font-size: var(--m-pairing-meta-size);
+}
+
+html[data-runtime='mobile-focus'] .connection-sheet .account-sheet-notice {
+  margin: var(--m-pairing-pad) 0 0;
+  color: var(--m-text);
+  font-size: var(--m-pairing-meta-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 380px) {
+  html[data-runtime='mobile-focus'] .connection-pairing-input-row {
+    flex-wrap: wrap;
+  }
+
+  html[data-runtime='mobile-focus'] .connection-pairing-scan {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-runtime='mobile-focus'] .connection-sheet,
+  html[data-runtime='mobile-focus'] .connection-sheet * {
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ===== END SECTION: CONNECTION-SHEET ===== */

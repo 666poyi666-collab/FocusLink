@@ -26,19 +26,26 @@ describe('desktop FocusLink account settings', () => {
     expect(source).not.toContain('deviceSyncToken');
   });
 
-  it('offers direct local pairing, sync status and logout', () => {
-    expect(source).toContain('FocusLink 设备配对');
+  it('offers one-directional pairing with a QR code, an 8-digit code and logout', () => {
+    expect(source).toContain('用手机扫这个码');
     expect(source).toContain('8 位设备配对码');
-    expect(source).toContain('显示本机配对码');
-    expect(source).toContain('已配对设备');
-    expect(source).toContain('删除设备');
-    expect(source).toContain('输入一次就能把两台连起来');
-    expect(source).not.toContain('首次授权（只需一次）');
+    expect(source).toContain('刷新配对码');
+    expect(source).toContain('settings-pairing-qr');
+    expect(source).toContain('createPairingQrMatrix');
+    expect(source).toContain('formatDeviceSyncCountdown');
     expect(source).toContain('本机功能不依赖账号');
     expect(source).toContain('退出此设备同步');
+    expect(source).toContain('当前设备不能删除');
+    expect(source).toContain('删除设备');
+    expect(source).toContain('立即同步');
     expect(source).toContain("deviceSyncBusyAction === 'pair-code'");
-    expect(source).toContain("deviceSyncBusyAction === 'redeem'");
     expect(source).toContain('<Icon.Refresh size="xs" />');
+    // 配对只保留「手机加入这台电脑」一个方向，不再并排两个输入框。
+    expect(source).not.toContain('输入另一台设备显示的本机配对码');
+    expect(source).not.toContain('focuslink-desktop-pairing-code');
+    expect(source).not.toContain("deviceSyncBusyAction === 'redeem'");
+    expect(source).not.toContain('handleRedeemDevicePairingCode');
+    expect(source).not.toContain('首次授权（只需一次）');
   });
 
   it('offers eight distinct desktop interface-font previews', () => {
@@ -72,19 +79,46 @@ describe('desktop FocusLink account settings', () => {
     expect(source).toContain("id: 'tomatodo'");
   });
 
-  it('renders device-sync health from the machine-code presentation with its durable conflict count', () => {
+  it('renders the three-column workspace and the bottom sync-health bar', () => {
     expect(source).toContain("} from './deviceSyncStatusPresentation';");
-    expect(source).toMatch(
-      /presentDeviceSyncError\(\s*deviceSyncStatus\?\.lastError,\s*deviceSyncStatus\?\.unresolvedConflicts,\s*\)/,
-    );
+    expect(source).toContain('settings-devices-grid');
+    expect(source).toContain('settings-device-card-self');
+    expect(source).toContain('settings-device-card-pair');
+    expect(source).toContain('settings-device-card-roster');
+    expect(source).toContain('settings-device-health');
+    expect(source).toContain('settings-device-health-facts');
+    expect(source).toContain('presentLocalDevicePresence');
+    expect(source).toContain('presentManagedDevicePresence');
+    expect(source).toContain('客户端版本');
+    expect(source).toContain('账本条数');
+    expect(source).toContain('最后成功同步');
+    expect(presentationSource).toContain("label: '最近成功'");
+    expect(presentationSource).toContain("label: '最近失败'");
+    expect(presentationSource).toContain("label: '下次重试'");
+    expect(presentationSource).toContain("label: '重试次数'");
+    // 旧的三张状态卡与右下角诊断标签不再出现。
+    expect(source).not.toContain('settings-device-fact-grid');
+    expect(source).not.toContain('settings-diagnostic-kind');
+    expect(source).not.toContain('presentDeviceSyncOverview(deviceSyncStatus)');
     expect(source).not.toContain('deviceSyncTransportUnavailable');
     expect(source).not.toContain('deviceSyncConflictOnly');
     expect(source).not.toContain('无法连接跨设备同步服务|跨设备同步请求超时');
-    expect(source).toContain('presentDeviceSyncOverview(deviceSyncStatus)');
-    expect(source).toContain('deviceSyncOverview.freshness');
-    expect(source).toContain('deviceSyncOverview.latestSuccess');
-    expect(source).toContain('settings-diagnostic-kind');
     expect(source).not.toContain('当前设备 · 正在同步');
+  });
+
+  it('drives sync health from the machine-code presentation instead of raw IPC text', () => {
+    expect(source).toContain(
+      'presentDeviceSyncHealth(deviceSyncStatus, deviceSyncHealth, devicesNow)',
+    );
+    expect(source).toContain('observeDeviceSyncHealth');
+    expect(source).toContain('recordDeviceSyncAttempt');
+    expect(source).toContain('health.lastSuccess');
+    expect(source).toContain('health.failure');
+    expect(source).toContain('health.nextRetry');
+    expect(source).toContain('health.retryCount');
+    // 失败原因只能来自 presentDeviceSyncError 的人话标题，不能在 JSX 里拼机器码。
+    expect(source).not.toMatch(/settings-device-health-value[^<]*\{?\s*deviceSyncError/);
+    expect(source).not.toContain('authentication_failed');
   });
 
   it('separates TomaToDo local, bridge, upload and phone-delivery facts', () => {

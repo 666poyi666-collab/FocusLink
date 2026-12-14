@@ -80,6 +80,8 @@ type BandGeometry = {
   /** 材料相对轨道的内缩，使实体不贴死轨道边框。 */
   materialTop: number;
   materialBottom: number;
+  /** 设备像素比：亚像素线条与材料边缘按物理像素分配覆盖率。 */
+  dpr: number;
 };
 
 function useReducedMotion(): boolean {
@@ -265,15 +267,19 @@ export function TemporalRibbon({
     /* 上一次实际重绘时是否处于「暂停且过渡已收敛」，决定当前这帧要不要走节流。 */
     let pausedConverged = false;
     let paintStyle = readBandPaintStyle();
-    const viewport = { width: 0, height: 0 };
+    const viewport = { width: 0, height: 0, dpr: 1 };
 
     const resize = () => {
-      // 2x 已足够保持文字锐利；3x 会把每帧填充像素放大到 2.25 倍。
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      /* 3x 上限（v1.12.2）：原先卡在 2x，3x 屏上 1px 刻度线只有 2 个物理像素宽，
+         亚像素过渡一分配就只剩 1px 灰边，线条读起来发虚。放到 3x 后每根线有 3 个
+         物理像素可分配，亮度过渡有中间档，移动时才是连续的而不是跳。
+         再高（4x）收益递减而填充像素翻倍，所以封顶 3。 */
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       viewport.width = width;
       viewport.height = height;
+      viewport.dpr = dpr;
       // 总览尺度依赖可视宽度，宽度必须回到 React 才能重算 targetScale。
       setViewportWidth((previous) => (Math.abs(previous - width) < 0.5 ? previous : width));
       const pixelWidth = Math.round(width * dpr);
@@ -566,7 +572,7 @@ function renderBand(
     reducedMotion: boolean;
     moments: TimelineItem[];
     paintStyle: BandPaintStyle;
-    viewport: { width: number; height: number };
+    viewport: { width: number; height: number; dpr: number };
     /** idle 退场的起点时间戳（null 表示不在退场期）。 */
     exitIdleSince: number | null;
   },
@@ -628,6 +634,7 @@ function renderBand(
     channelBottom,
     materialTop: channelTop + inset,
     materialBottom: channelBottom - inset,
+    dpr: input.viewport.dpr,
   };
 
   ctx.clearRect(0, 0, width, height);
@@ -726,6 +733,7 @@ function renderBand(
     tickMode,
     zoomPrevStep,
     zoomProgress,
+    dpr: input.viewport.dpr,
   });
 
   // 4b. 材料压在刻度之上重画一遍。
@@ -902,9 +910,16 @@ function drawFrostedFocusRibbon(
   rawLeft: number,
   rawRight: number,
 ): void {
-  const left = Math.round(rawLeft);
-  const right = Math.round(rawRight);
-  const width = Math.max(1, right - left);
+  /* 边缘保持浮点（v1.12.2）。
+     原先 `Math.round(rawLeft/rawRight)`：镜头连续滑动时材料的左缘在整数像素间逐格跳，
+     生长中的右缘每跨一格跳 1px —— 读起来就是「边缘在爬」。现在把浮点坐标交给
+     crispRect / crispVerticalLine 按物理像素覆盖率分配，移动是连续的。
+     宽度门槛仍是亚像素：材料从 0 宽开始生长，卡在 1px 上会让起步那一百多毫秒什么都不画。 */
+  const left = rawLeft;
+  const right = rawRight;
+  const width = right - left;
+  if (!(width > 0.02)) return;
+  const dpr = geo.dpr;
   const pose = focusMaterialPose(input.ageSec, 0.5, input.motionSeconds, input.reducedMotion);
   const base = input.tone === 'pause' ? colors.pause : colors.accent;
 
@@ -933,15 +948,26 @@ function drawFrostedFocusRibbon(
   for (const [at, k, alpha] of ramp) {
     glass.addColorStop(at, rgba(toneAtLightness(base, k, satBoost), Math.min(0.95, alpha)));
   }
-  ctx.fillStyle = glass;
-  ctx.fillRect(left, top, width, height);
+  crispRect(ctx, left, right, top, height, glass, dpr);
 
   // 2. 上棱 1px：比本体再亮一档，是「实体感」的来源；下棱压到最深，材料才有厚度。
   //    上下沿各自只是一条整像素线——保持上下沿完全平直，不出现毛边或阶梯。
-  ctx.fillStyle = rgba(toneAtLightness(base, 0.95, satBoost), colors.isDark ? 0.44 : 0.56 * dim);
-  ctx.fillRect(left, top, width, 1);
+  const rimAlpha = colors.isDark ? 0.44 : 0.56 * dim;
+  const rimColor = toneAtLightness(base, 0.95, satBoost);
+  ctx.fillStyle = rgba(rimColor, rimAlpha);
+  ctx.fillRect(
+    snapLength(left, dpr),
+    top,
+    Math.max(1 / dpr, right - snapLength(left, dpr)),
+    1 / dpr,
+  );
   ctx.fillStyle = rgba(toneAtLightness(base, 0.08, satBoost), colors.isDark ? 0.5 : 0.58 * dim);
-  ctx.fillRect(left, baseline - 1, width, 1);
+  ctx.fillRect(
+    snapLength(left, dpr),
+    baseline - 1 / dpr,
+    Math.max(1 / dpr, right - snapLength(left, dpr)),
+    1 / dpr,
+  );
 
   // 3. 顶部内阴影：上棱往下 5px 的极淡压深。这一笔是「高级感」的关键——
   //    它让材料读起来是嵌在凹槽里的一块实体，而不是浮在轨道上的一张色纸。
@@ -953,31 +979,62 @@ function drawFrostedFocusRibbon(
   );
   innerShadow.addColorStop(1, rgba(toneAtLightness(base, 0.3), 0));
   ctx.fillStyle = innerShadow;
-  ctx.fillRect(left, top + 1, width, 5);
+  ctx.fillRect(snapLength(left, dpr), top + 1, Math.max(1 / dpr, right - snapLength(left, dpr)), 5);
 
   // 4. 内棱：上棱往下 2px 一条极淡的亮线。玻璃的厚度就靠这两条线立住。
   ctx.fillStyle = rgba(toneAtLightness(base, 0.78), colors.isDark ? 0.14 : 0.18 * dim);
-  ctx.fillRect(left, top + 2, width, 1);
+  ctx.fillRect(
+    snapLength(left, dpr),
+    top + 2,
+    Math.max(1 / dpr, right - snapLength(left, dpr)),
+    1 / dpr,
+  );
 
   // 5. 前缘：正在生长的那一头。
   if (input.isOngoing && input.tone !== 'pause' && width > 1) {
     const head = 12;
-    const cap = ctx.createLinearGradient(Math.max(left, right - head), 0, right, 0);
+    const capLeft = Math.max(left, right - head);
+    const cap = ctx.createLinearGradient(capLeft, 0, right, 0);
     cap.addColorStop(0, rgba(toneAtLightness(base, 0.72), 0));
     cap.addColorStop(1, rgba(toneAtLightness(base, 0.72), 0.3 + pose.sheen * 0.08));
-    ctx.fillStyle = cap;
-    ctx.fillRect(Math.max(left, right - head), top, Math.min(head, width), height);
+    crispRect(ctx, capLeft, right, top, height, cap, dpr);
     // 前缘受光角：只在最上面 1/3 高度给一条亮线，下面留暗。
     // 整条边均匀发亮会读成一根发光棒；只亮上段才像玻璃被光斜切到的断面。
-    ctx.fillStyle = rgba(toneAtLightness(base, 0.92), 0.6);
-    ctx.fillRect(right - 1, top, 1, Math.max(2, Math.round(height * 0.34)));
+    crispVerticalLine(
+      ctx,
+      right - 0.5,
+      top,
+      Math.max(2, Math.round(height * 0.34)),
+      (coverage) => rgba(toneAtLightness(base, 0.92), coverage * 0.6),
+      1,
+      dpr,
+    );
   }
 
   // 6. 段落两端收口：1px 暗边。
-  const seam = rgba(toneAtLightness(base, 0.1), 0.45);
-  ctx.fillStyle = seam;
-  if (input.x0 >= 0) ctx.fillRect(left, top, 1, height);
-  if (!input.isOngoing) ctx.fillRect(right - 1, top, 1, height);
+  const seamColor = toneAtLightness(base, 0.1);
+  if (input.x0 >= 0) {
+    crispVerticalLine(
+      ctx,
+      left + 0.5,
+      top,
+      height,
+      (coverage) => rgba(seamColor, coverage * 0.45),
+      1,
+      dpr,
+    );
+  }
+  if (!input.isOngoing) {
+    crispVerticalLine(
+      ctx,
+      right - 0.5,
+      top,
+      height,
+      (coverage) => rgba(seamColor, coverage * 0.45),
+      1,
+      dpr,
+    );
+  }
   ctx.restore();
 }
 
@@ -1045,7 +1102,9 @@ function drawPauseScar(
   const bodyHeight = geo.channelBottom - geo.channelTop - 2;
   const pulse = 0.55 + 0.45 * Math.sin((input.motionSeconds % 1) * Math.PI);
   const arc = Math.min(30, Math.max(10, Math.round(bodyHeight * 0.4)));
-  const tail = Math.max(0, Math.round(left));
+  /* 断口位置保持浮点（v1.12.2）：整数吸附会让断面在镜头滑动时逐像素跳，
+     断口是这条带上最需要稳定的一根线。 */
+  const tail = Math.max(0, left);
   const grad = ctx.createLinearGradient(tail, 0, tail + arc, 0);
   grad.addColorStop(0, rgba(toneAtLightness(colors.pause, 0.86, 1.12), 0.5 * pulse));
   grad.addColorStop(0.45, rgba(colors.pause, 0.22 * pulse));
@@ -1054,8 +1113,15 @@ function drawPauseScar(
   ctx.fillRect(tail, top, arc, bodyHeight);
 
   // 断口断面：1px 高光，把「材料到此为止」说死。
-  ctx.fillStyle = rgba(toneAtLightness(colors.pause, 0.95, 1.12), 0.62);
-  ctx.fillRect(tail, top, 1, bodyHeight);
+  crispVerticalLine(
+    ctx,
+    tail + 0.5,
+    top,
+    bodyHeight,
+    (coverage) => rgba(toneAtLightness(colors.pause, 0.95, 1.12), coverage * 0.62),
+    1,
+    geo.dpr,
+  );
 }
 
 /**
@@ -1074,7 +1140,9 @@ function drawFrontierEvaporation(
   input: { frontierX: number; fadePx: number },
 ): void {
   const width = Math.max(2, Math.round(input.fadePx));
-  const right = Math.round(input.frontierX);
+  /* 断口位置保持浮点（v1.12.2）：整数吸附会让整段蒸发区在镜头滑动时逐像素跳，
+     而它正好盖在材料上，跳动比别处更显眼。 */
+  const right = input.frontierX;
   const left = right - width;
   if (right < -2 || left > geo.width + 2) return;
   const top = geo.channelTop + 1;
@@ -1171,21 +1239,47 @@ function drawRulerTicks(
     zoomPrevStep?: number;
     /** 变焦进度 0..1（仅过渡模式使用）。 */
     zoomProgress?: number;
+    /** 设备像素比：刻度线按物理像素分配覆盖率，镜头滑动时才不会整层跳。 */
+    dpr: number;
   },
 ): void {
   const { channelTop, channelBottom, width } = geo;
   ctx.textAlign = 'center';
 
+  /* 主刻线：一条贯穿轨道的实线 + 一条错开 0.7px 的浅色伴线。
+     伴线原本是为了让主刻线在材料上仍可辨，但 0.7px 的固定偏移在 1x 屏上正好落在
+     相邻像素的 70% 处，画出来是一条灰边；2x/3x 屏上又是另一种宽度。
+     现在只保留一条线，用亚像素分配，锐度由覆盖率保证。 */
   const majorTick = (x: number, alpha: number) => {
-    ctx.fillStyle = rgba(colors.light, alpha * 0.5);
-    ctx.fillRect(x + 0.7, channelTop, 1, channelBottom - channelTop);
-    ctx.fillStyle = rgba(colors.ink, alpha);
-    ctx.fillRect(x, channelTop, 1, channelBottom - channelTop);
+    crispVerticalLine(
+      ctx,
+      x,
+      channelTop,
+      channelBottom - channelTop,
+      (coverage) => rgba(colors.ink, coverage),
+      alpha,
+      input.dpr,
+    );
   };
   const edgeTick = (x: number, length: number, alpha: number) => {
-    ctx.fillStyle = rgba(colors.ink, alpha);
-    ctx.fillRect(x, channelTop + 1, 1, length);
-    ctx.fillRect(x, channelBottom - 1 - length, 1, length);
+    crispVerticalLine(
+      ctx,
+      x,
+      channelTop + 1,
+      length,
+      (coverage) => rgba(colors.ink, coverage),
+      alpha,
+      input.dpr,
+    );
+    crispVerticalLine(
+      ctx,
+      x,
+      channelBottom - 1 - length,
+      length,
+      (coverage) => rgba(colors.ink, coverage),
+      alpha,
+      input.dpr,
+    );
   };
 
   if (input.nearAlpha > 0.02) {
@@ -1211,7 +1305,9 @@ function drawRulerTicks(
       second <= input.visibleEndSec + 1;
       second += 1
     ) {
-      const x = Math.round(input.toX(second * 1000));
+      /* 位置保持浮点：整数吸附会让整层刻度在镜头滑动时一起跳（这是抖动的根源），
+         抗锯齿交给 crispVerticalLine 按覆盖率分配。 */
+      const x = input.toX(second * 1000);
       if (x < -1 || x > width + 1) continue;
       const future = second > input.nowSeconds;
       const minute = positiveMod(second, 60) === 0;
@@ -1316,7 +1412,7 @@ function drawRulerTicks(
       const majorStep = overviewMajorStepSec(step);
       const firstTick = Math.max(0, Math.floor(input.visibleStartSec / step) * step);
       for (let second = firstTick; second <= input.visibleEndSec + step; second += step) {
-        const x = Math.round(input.toX(second * 1000));
+        const x = input.toX(second * 1000);
         if (x < -1 || x > width + 1) continue;
         const future = second > input.nowSeconds;
         const major = positiveMod(second, majorStep) === 0;
@@ -1392,11 +1488,14 @@ function drawNowPointer(
   }
 
   ctx.fillStyle = active ? rgba(stateColor, 0.95) : rgba(colors.ink, 0.6);
-  ctx.fillRect(
-    input.pointerX - 0.5,
+  crispVerticalLine(
+    ctx,
+    input.pointerX,
     Math.max(2, channelTop - 16),
-    1,
     channelBottom - channelTop + 20,
+    (coverage) => (active ? rgba(stateColor, coverage * 0.95) : rgba(colors.ink, coverage * 0.6)),
+    1,
+    geo.dpr,
   );
 
   ctx.beginPath();
@@ -1420,7 +1519,12 @@ function drawNowPointer(
  * 起点严格落在蒸发区内：`frontierX - evaporatePx * (1 - originRatioX)` → 断口。
  * 颜色从材料色（亮、饱和）随寿命褪向灰烬色，所以刚离开材料的离子就是材料的一部分，
  * 越飘越淡、越飘越灰，最后消失——读起来是「时间在消散」，而不是「有灰尘在飞」。
- * 这也是前几版的病根：粒子起点在空档里，和材料没有任何关系。
+ *
+ * v1.12.2 重绘：离子原先是 `fillRect` 画的**亚像素正方形**（0.35–2.2px），
+ * 在 2x/3x 屏上每帧落在不同的物理像素组合里，边缘一会儿硬一会儿糊 ——
+ * 这就是用户看到的"噪点"。现在改成抗锯齿圆点，并保证每个离子至少覆盖
+ * 1 个完整物理像素：圆心落在物理像素中心时最亮，落在像素交界时自然摊成两个半圆，
+ * 移动全程没有方块感。
  */
 function drawDissolveIons(
   ctx: CanvasRenderingContext2D,
@@ -1448,6 +1552,9 @@ function drawDissolveIons(
   const bodyHeight = geo.channelBottom - geo.channelTop - 2;
   const material = colors.pause;
   const ash = particleAshColor(material, colors.muted);
+  const dpr = geo.dpr;
+  // 最小可见半径：1 个物理像素的直径。低于它离子就是在亚像素里闪。
+  const minRadius = 0.5 / dpr;
   let drawn = 0;
 
   ctx.save();
@@ -1457,13 +1564,102 @@ function drawDissolveIons(
     const y = top + ion.originRatioY * bodyHeight + ion.travelY;
     if (x < -10 || x > geo.width + 10 || y < -24 || y > geo.height + 10) continue;
     const color = mixRgb(material, ash, (1 - ion.temperature) * 0.85);
+    const radius = Math.max(minRadius, ion.size / 2);
     ctx.fillStyle = rgba(color, ion.alpha);
-    const size = Math.max(0.4, ion.size);
-    ctx.fillRect(x - size / 2, y - size / 2, size, size);
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
     drawn += 1;
   }
   ctx.restore();
   return drawn > 0;
+}
+
+/* ─── 亚像素渲染内核 ─────────────────────────────────────────
+ *
+ * 时间之带最大的噪点来源不是粒子，而是**线条的整数像素吸附**。
+ * 镜头随墙钟连续滑动（约 8px/s），而每根刻度线都做了 `Math.round(x)`：
+ * 一根线从 x=10.4 走到 10.6 会整根跳到 11，整层刻度在镜头移动时一起"闪"。
+ * 材料边缘同理——生长中的右缘每跨过一个整数像素就跳 1px，读起来是边缘在爬。
+ *
+ * 修法是**按覆盖量分配亮度**而不是吸附位置：一条 1 CSS 像素宽的线落在
+ * 物理像素网格的任意位置时，把它实际覆盖到的那几个物理像素各画一遍，
+ * 每个像素的不透明度乘以它的覆盖率。总量守恒，所以线条的"亮度"不变，
+ * 变的只是它在两个相邻像素之间的分配比例 —— 移动时就是连续过渡而不是跳变。
+ *
+ * 静止且恰好落在像素中心时覆盖率是 1/0，与整数吸附完全一样锐利。
+ */
+
+/** 把一个 CSS 像素长度对齐到物理像素网格，避免上下沿出现半透明脏边。 */
+function snapLength(value: number, dpr: number): number {
+  return Math.round(value * dpr) / dpr;
+}
+
+/**
+ * 亚像素竖线：线宽恒为 1 CSS 像素（= dpr 个物理像素），按覆盖率分配到相邻物理像素。
+ *
+ * @param x      线条中心的 CSS 像素坐标（任意浮点值，不做取整）
+ * @param paint  给定覆盖率返回颜色字符串；覆盖率 0 的像素直接跳过
+ */
+function crispVerticalLine(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  top: number,
+  height: number,
+  paint: (coverage: number) => string,
+  alpha: number,
+  dpr: number,
+): void {
+  if (!(alpha > 0.004) || !(height > 0)) return;
+  const span = Math.max(1, Math.round(dpr));
+  const center = x * dpr;
+  const start = center - span / 2;
+  const first = Math.floor(start);
+  const topPx = snapLength(top, dpr);
+  const heightPx = Math.max(1 / dpr, snapLength(height, dpr));
+  // 一条 span 物理像素宽的线最多落在 span+1 个物理像素上。
+  for (let index = 0; index <= span; index += 1) {
+    const cell = first + index;
+    const coverage = Math.min(cell + 1, start + span) - Math.max(cell, start);
+    if (coverage <= 0.004) continue;
+    ctx.fillStyle = paint(alpha * Math.min(1, coverage));
+    ctx.fillRect(cell / dpr, topPx, 1 / dpr, heightPx);
+  }
+}
+
+/**
+ * 亚像素矩形：左右边缘按覆盖率抗锯齿，上下沿对齐物理像素。
+ *
+ * 材料本体用它在连续滑动的镜头里保持边缘平滑——直接 `fillRect(浮点)` 时
+ * 浏览器会自己做抗锯齿，但上下沿会跟着出现半透明行；这里只让左右柔化、
+ * 上下保持硬边，材料才像一块有厚度的实体而不是一张发虚的色纸。
+ */
+function crispRect(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  right: number,
+  top: number,
+  height: number,
+  fill: string | CanvasGradient,
+  dpr: number,
+): void {
+  const topPx = snapLength(top, dpr);
+  const heightPx = Math.max(1 / dpr, snapLength(height, dpr));
+  const start = left * dpr;
+  const end = right * dpr;
+  if (!(end > start)) return;
+  const first = Math.floor(start);
+  const last = Math.ceil(end) - 1;
+  // 外层可能已经设过 globalAlpha（结束退场的整体淡出），这里必须叠加而不是覆盖。
+  const baseAlpha = ctx.globalAlpha;
+  ctx.fillStyle = fill;
+  for (let cell = first; cell <= last; cell += 1) {
+    const coverage = Math.min(cell + 1, end) - Math.max(cell, start);
+    if (coverage <= 0.004) continue;
+    ctx.globalAlpha = baseAlpha * Math.min(1, coverage);
+    ctx.fillRect(cell / dpr, topPx, 1 / dpr, heightPx);
+  }
+  ctx.globalAlpha = baseAlpha;
 }
 
 /* ─── 工具 ─────────────────────────────────────────────────── */

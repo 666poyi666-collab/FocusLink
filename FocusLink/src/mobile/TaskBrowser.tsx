@@ -29,6 +29,7 @@ import {
   type TaskStatusFilter,
   type SyncedTaskTreeNode,
 } from './taskBrowserModel';
+import { MobileConfirmDialog } from './MobileConfirmDialog';
 
 interface TaskBrowserProps {
   pendingLocalCount?: number;
@@ -206,25 +207,23 @@ export function TaskBrowser({
         }
       }
     : undefined;
+  // WebView 里 window.confirm 不落地；删除清单的确认改走应用内弹窗。
+  const [pendingProjectDelete, setPendingProjectDelete] = useState<SyncedTaskProject | null>(null);
   const deleteProjectWithNotice = onDeleteProject
     ? async (project: SyncedTaskProject) => {
         if (isFocusLinkInboxProject(project.id)) return;
-        if (
-          !window.confirm(
-            `确定删除清单「${project.name}」吗？其中的任务和子任务会移到收件箱，不会被删除。`,
-          )
-        ) {
-          return;
-        }
-        setMutationNotice(null);
-        try {
-          await onDeleteProject(project);
-        } catch (error) {
-          mutationError('删除清单', error);
-          throw error;
-        }
+        setPendingProjectDelete(project);
       }
     : undefined;
+  const confirmDeleteProject = async (project: SyncedTaskProject) => {
+    if (!onDeleteProject) return;
+    setMutationNotice(null);
+    try {
+      await onDeleteProject(project);
+    } catch (error) {
+      mutationError('删除清单', error);
+    }
+  };
   const toggleCompleteWithNotice = onToggleComplete
     ? async (task: SyncedTask) => {
         setMutationNotice(null);
@@ -677,6 +676,19 @@ export function TaskBrowser({
           )}
         </div>
       </aside>
+      <MobileConfirmDialog
+        open={pendingProjectDelete !== null}
+        title={`删除清单「${pendingProjectDelete?.name ?? ''}」？`}
+        description="清单里的任务和子任务会移到收件箱，不会被删除。"
+        confirmLabel="删除清单"
+        danger
+        onCancel={() => setPendingProjectDelete(null)}
+        onConfirm={() => {
+          const target = pendingProjectDelete;
+          setPendingProjectDelete(null);
+          if (target) void confirmDeleteProject(target);
+        }}
+      />
     </section>
   );
 }

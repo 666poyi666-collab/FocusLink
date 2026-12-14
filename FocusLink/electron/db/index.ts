@@ -5,7 +5,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { logger } from '../logger.js';
 import { SCHEMA_SQL } from './schema.js';
-import { noteRecordMutated } from '../automation/recordVersioning.js';
+import {
+  bumpRecordVersion,
+  noteRecordMutated,
+  publishRecordMutation,
+} from '../automation/recordVersioning.js';
 import { mapPauseRow, mapSegmentRow, mapSessionRow } from './rows.js';
 import type { PauseRow, SegmentRow, SessionRow } from './rows.js';
 import type {
@@ -20,6 +24,11 @@ import type {
   LocalTaskProject,
 } from '@shared/types';
 import type { DeviceSyncSessionBundle } from '@shared/sync/deviceProtocol';
+import {
+  assertSegmentWithinLimits,
+  FocusSegmentTooLongError,
+  segmentWallMs,
+} from '@shared/focus/focusTimeLimits';
 
 let db: Database.Database | null = null;
 
@@ -496,7 +505,42 @@ export function deleteSession(id: string): void {
 
 // ============ Segment ============
 
+/**
+ * 片段落库前的单段哨兵：有效时长或墙钟超过 8 小时直接拒绝。
+ * 拒绝发生在 SQL 之前，绝不让超限值先写进账本再“修正”；错误信息直接给用户看。
+ *
+ * previous 只用于放行“历史超限行的非计时编辑”（关联任务、标题、番茄字段）：
+ * 只要 new 没有把有效时长或墙钟改大，就不是一次新的超限写入，不能因为旧账本
+ * 里已有 588 小时的坏行就让用户连改标题都失败。
+ */
+function assertSegmentWritable(segment: FocusSegment, previous: FocusSegment | null = null): void {
+  if (previous && !segmentTimingGrows(previous, segment)) return;
+  try {
+    assertSegmentWithinLimits(segment);
+  } catch (error) {
+    if (error instanceof FocusSegmentTooLongError) {
+      logger.error('database', 'refused to persist over-limit focus segment', {
+        segmentId: segment.id,
+        sessionId: segment.sessionId,
+        activeElapsedMs: error.details.activeElapsedMs,
+        wallElapsedMs: error.details.wallElapsedMs,
+        maxMs: error.maxMs,
+      });
+    }
+    throw error;
+  }
+}
+
+function segmentTimingGrows(previous: FocusSegment, next: FocusSegment): boolean {
+  const now = Date.now();
+  return (
+    next.activeElapsedMs > previous.activeElapsedMs ||
+    segmentWallMs(next, now) > segmentWallMs(previous, now)
+  );
+}
+
 export function insertSegment(segment: FocusSegment): void {
+  assertSegmentWritable(segment);
   const db = getDb();
   db.prepare(
     `INSERT INTO focus_segments
@@ -508,6 +552,7 @@ export function insertSegment(segment: FocusSegment): void {
 }
 
 export function updateSegment(segment: FocusSegment): void {
+  assertSegmentWritable(segment, getSegment(segment.id));
   const db = getDb();
   db.prepare(
     `UPDATE focus_segments SET
@@ -543,7 +588,7 @@ export function listSegments(sessionId: string): FocusSegment[] {
   return rows.map(mapSegmentRow);
 }
 
-export function deleteSegment(id: string): void {
+export function deleteSegment(id: string, updatedAt = Date.now()): void {
   const db = getDb();
   const row = db.prepare('SELECT session_id FROM focus_segments WHERE id = ?').get(id) as
     { session_id: string } | undefined;
@@ -558,9 +603,44 @@ export function deleteSegment(id: string): void {
          pause_elapsed_ms = COALESCE((SELECT SUM(duration_ms) FROM pause_events WHERE session_id = ?), 0),
          updated_at = ?
        WHERE id = ?`,
-    ).run(row.session_id, row.session_id, Date.now(), row.session_id);
+    ).run(row.session_id, row.session_id, updatedAt, row.session_id);
   });
   tx();
+}
+
+export function deleteFinishedSegment(id: string): boolean {
+  const db = getDb();
+  const change = db.transaction(() => {
+    const segment = getSegment(id);
+    if (!segment) return null;
+    const session = getSession(segment.sessionId);
+    if (
+      !session ||
+      session.status === 'active' ||
+      session.endedAt === null ||
+      segment.endedAt === null
+    ) {
+      throw new Error('专注结束后才能删除片段。');
+    }
+
+    const now = Math.max(Date.now(), session.updatedAt + 1);
+    // A pause is its own recorded interval. Detach its reference before removing the focus row.
+    db.prepare(
+      'UPDATE pause_events SET segment_id = NULL, updated_at = ? WHERE segment_id = ?',
+    ).run(now, id);
+    deleteSegment(id, now);
+    const domain = 'human' as const;
+    return {
+      ...bumpRecordVersion(db, { sessionId: session.id, domain, now }),
+      sessionId: session.id,
+      domain,
+      sourceClient: 'ipc:delete-segment',
+      observedAt: now,
+    };
+  })();
+  if (!change) return false;
+  publishRecordMutation(change);
+  return true;
 }
 
 /** 外部删除前先撤掉待处理队列，防止云记录在删除过程中被后台重建。 */

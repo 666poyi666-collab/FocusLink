@@ -1,5 +1,168 @@
 # FocusLink 实施日志
 
+## 2026-12-08 · `FL-REQ-20261208-STATS-LENS` · v1.12.7 统计视角层
+
+**结论**
+
+统计从「一个版式」扩成「一个页面多个视角」：时间轴 / 小时 / 任务 / 暂停 / 对比 / 热力，桌面与移动共用同一份读数。候选包已构建、手机已实装；Windows 安装与两端截图待补。状态：**进行中**。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 共享层新增 pauseSummary / comparison / heatmap / streak，只加不改 | `shared/ipc/api.ts:160`、`shared/sessionAnalytics.ts:464` | 证据记录 |
+| ② | 桌面 IPC 取数窗口向前扩一个 span，环比才有上一周期数据 | `electron/ipc.ts:556` | 实测 |
+| ③ | 桌面六视角一次只渲染一个，切换 120ms 淡入 | `src/features/history/HistoryPanel.tsx` | 证据记录 |
+| ④ | 移动端五视角 + 概览环比 + 30 天热力条，单日默认时间轴、区间默认趋势 | `src/mobile/DashboardView.tsx:697` | 证据记录 |
+| ⑤ | 全量 1789 项测试通过，format / typecheck / lint 全绿 | 命令输出（17:14） | 实测 |
+| ⑥ | 版本升到 1.12.7 / versionCode 1402，安装包与便携版已产出 | `release-v1127/` | 实测 |
+| ⑦ | `npm run release:verify` 21/21 通过 | 命令输出（17:18） | 实测 |
+| ⑧ | 小米 22041216C 已装 1.12.7 / 1402 并回读 | adb `dumpsys package` | 实测 |
+| ⑨ | Windows 静默安装未完成：验证会话不是交互桌面，安装器无法完成提权 | 安装进程无残留、版本仍是 1.12.5 | 实测 |
+
+**问题**
+
+- P1 Windows 未实装 — 安装包与校验已就绪，但本轮环境无法提权安装 — ⑨
+- P1 桌面与移动新界面无截图 — 手机锁屏、桌面无法创建可见窗口 — ⑨
+- P2 多日范围账本行仍是「当前范围切片」而非逐自然日 — 单日视图不受影响 — ③
+- P2 门禁在 Node 24.19.0 下执行，基线 22.x — ⑤
+
+**改动**
+
+- `shared/sessionAnalytics.ts`、`shared/ipc/api.ts` — 暂停汇总、环比、热力、连续天数。
+- `electron/ipc.ts` — 统计取数窗口向前扩一个 span。
+- `src/features/history/HistoryInsights.tsx`、`HistoryPanel.tsx`、`src/styles/stats-workbench.css` — 桌面视角层。
+- `src/mobile/DashboardView.tsx`、`dashboardModel.ts`、`dashboard-v2.css` — 移动视角层。
+- `package.json`、`package-lock.json`、`shared/version.ts`、`electron-builder.yml`、`android/app/build.gradle`、`FocusLinkConfigTest.java`、`README.md`、`CHANGELOG.md`、两份设计规范 — 版本 1.12.7。
+- `release-v1127/` — 安装版、便携版、SHA256SUMS、RELEASE_NOTES。
+
+## 2026-12-08 · `FL-REQ-20261208-DAY-SLICE` · 统计按天切片
+
+**结论**
+
+跨天会话按自然日切片落地，桌面与移动端共用 `analytics.daySlices`；桌面统计与移动统计按「单日 / 区间」分版式。状态：**已完成**（桌面视觉验收待补）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | `SessionDaySlice` 与 `SessionAnalyticsResult.daySlices` 落地，含 crossDay 与整段真实起止 | `shared/ipc/api.ts:168`、`:202` | 证据记录 |
+| ② | 切片按 range 裁剪后再按自然日切；00:00 结束不产生次日幽灵片段；暂停跨日分摊 | `shared/sessionAnalytics.ts:256`、`:298` | 证据记录 |
+| ③ | 同一场会话所有日切片 activeMs 之和等于整段有效专注（22 条用例含不变式） | `tests/sessionAnalytics.test.ts` | 实测 |
+| ④ | 桌面时间线只读 daySlices，跨天块输出断口与「跨天」角标 | `src/features/history/HistoryInsights.tsx:448` | 证据记录 |
+| ⑤ | 桌面会话行显示当天切片并带跨天角标，解释长句已删 | `src/features/history/SessionLedger.tsx:446`、`:487` | 证据记录 |
+| ⑥ | 移动端单日/区间分流，单日走 daySlices 时间轴 | `src/mobile/DashboardView.tsx:533`、`:591` | 证据记录 |
+| ⑦ | 真机实测：今天显示 `00:00–01:15 · 1小时7分` 并带「跨天 / 完整 18:43–01:15」 | 小米 22041216C 截图（11:24） | 实测 |
+| ⑧ | format / typecheck / lint 全绿，全量 197 文件 1761 用例通过 | 命令输出 | 实测 |
+| ⑨ | 范围条横滑组改用 mask 渐隐并去掉竖分隔线，避免「近 30 天」被拦腰截断 | `src/mobile/dashboard-v2.css:45`、`:156` | 实测 |
+
+**问题**
+
+- P1 桌面视觉未验收 — 用户桌面端正在运行旧构建且单实例锁禁止并行启动，未取得改后截图 — ④⑤
+- P2 多日范围账本行仍是「当前范围切片」而非逐自然日 — 单日视图不受影响 — ⑤
+- P2 门禁在 Node 24.19.0 下执行，基线为 22.x — ⑧
+
+**改动**
+
+- `shared/sessionAnalytics.ts`、`shared/ipc/api.ts` — 日切片与跨天标记。
+- `src/features/history/HistoryInsights.tsx`、`SessionLedger.tsx`、`src/styles/stats-workbench.css` — 桌面统计按切片重排。
+- `src/mobile/DashboardView.tsx`、`dashboardModel.ts`、`dashboard-v2.css` — 单日/区间两套版式。
+- `tests/sessionAnalytics.test.ts`、`statsDaySliceContract.test.ts`、`mobileDashboardRedesign.test.ts` — 切片与视觉契约。
+
+## 2026-12-08 · `FL-REQ-20261208-MOBILE-STATS-UI` · 移动端统计改版与同步修复
+
+**结论**
+
+移动端统计页完成重排、切页补齐 120ms 淡入，账本同步的整页失败根因已修复并真机验证游标追平服务端。状态：**已完成**（文档与候选版本待发布门禁）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 真机日志抓到账本拉取根因：`远端 v2 会话无法物化：segment 包含未授权字段`；桌面把 cloudFocusId / tomatodoRecordName 写进了 payload | 手机 console（CDP）、`shared/sync/deviceProtocol.ts:30` | 实测 |
+| ② | 修复后手机 `cursor` 由 `cpq`(926) 推进到 `c13b`(1415)，`lastSyncAt` 更新，缓存 166→256 条，12-07 11:06 的 177 分钟落库 | 手机 IndexedDB `meta`/`bundles` | 实测 |
+| ③ | 删除设备/清单原先调用 `window.confirm`，WebView 回调不执行；改走 MobileConfirmDialog 并新增移动端原生对话框守卫 | `src/mobile/ConnectionSheet.tsx`、`tests/rendererNativeDialogGuard.test.ts` | 实测 |
+| ④ | 范围条拆为左侧横滑组 + 右侧固定昨天/今天；实测 今天 84px（选中）、昨天 56px，横滑组 client 150 / scroll 293 | 手机 DOM 实测（CDP） | 实测 |
+| ⑤ | 「每日专注」7 行横向条，7 行时长 `scrollWidth` 均未超过 `clientWidth`，页面 `scrollWidth - clientWidth = 0` | 手机 DOM 实测（CDP） | 实测 |
+| ⑥ | 大数字长时长溢出由 28px 降到 0，字号按密度降级（43.2px） | 手机 DOM 实测（CDP） | 实测 |
+| ⑦ | 切页 pane 120ms opacity 淡入 + rAF 前置重排；导航指示器 transform 120ms；字号九档 token 与全局 tabular-nums | `src/mobile/MobileApp.tsx:374`、`src/mobile/mobile.css:390` | 证据记录 |
+| ⑧ | format / typecheck / lint 全绿，全量 196 文件 1734 用例通过 | 命令输出（2026-12-08） | 实测 |
+| ⑨ | 1.12.6 / versionCode 1401 已覆盖安装到小米 22041216C，数据保留 | adb `dumpsys package` | 实测 |
+
+**问题**
+
+- P1 未做 412×915 WebView 掉帧采样 — 切页与滑块目前只有静态契约与 DOM 证据 — ⑦
+- P2 门禁在 Node 24.19.0 下执行，仓库基线为 Node 22.x — 未切回基线 — ⑧
+- P2 截图证据缺失 — 验收时手机处于锁屏，只能给 DOM 实测值 — ④⑤⑥
+
+**改动**
+
+- `FocusLink/src/mobile/v2Cache.ts`、`FocusLink/electron/sync/deviceSyncV2Service.ts` — 物化/上传前剥离桌面本机字段。
+- `FocusLink/src/mobile/DashboardView.tsx`、`dashboard-v2.css` — 范围条两段式、每日横向条、自定义 sheet、字号阶梯。
+- `FocusLink/src/mobile/MobileApp.tsx`、`mobile.css` — 切页淡入、导航滑块、字号 token。
+- `FocusLink/src/mobile/ConnectionSheet.tsx`、`TaskBrowser.tsx` — 设备与清单删除改走应用内弹窗。
+- `FocusLink/tests/*` — 上述行为的契约与守卫。
+
+## 2026-12-07 · `FL-REQ-20261207-SEGMENT-STATS` · v1.12.5 装机回读
+
+**结论**
+
+用户指定的 Windows 与小米均已更新至 v1.12.5。三端门禁因华为平板缺席而阻塞。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | Windows 静默安装退出码 0，卸载注册表和 EXE 同为 1.12.5 | `release-v1125/RELEASE_NOTES.md:20` | 实测 |
+| ② | 小米覆盖安装回读 1.12.5 / 1400，冷启动成功，4 项隔离账本仪器测试通过 | `release-v1125/RELEASE_NOTES.md:21` | 实测 |
+| ③ | Windows 于北京时间 15:26:46 出现主窗，PID 21068、句柄 133140，同一 PID 的日志记录 `visible:true`。脚本的测试 PID 27720 已回收 | `FocusLink/scripts/smoke/launch-and-verify-main-window.cjs:13` | 实测 |
+| ④ | 解包版和便携版在桌面会话均回读 1.12.5、源码提交 `e9b9297`、界面外壳与暂停色，两个隔离启动 PID 均已回收 | `FocusLink/scripts/verify/packaged-startup.mjs:449` | 实测 |
+| ⑤ | 196 个测试文件中的 1718 项测试通过，72 项跨设备合同通过，Android 单元、Lint 与 APK 构建通过 | `FocusLink/backend-design/TEST_AND_RELEASE.md:43` | 实测 |
+| ⑥ | 安装版 125.70 MB、便携版 125.48 MB、app.asar 33.52 MB，来自产物文件大小。打包前后 LFS 暂存均为 0 字节 | `release-v1125/RELEASE_NOTES.md:36` | 实测 |
+| ⑦ | ADB 回读只发现小米 22041216C | `release-v1125/RELEASE_NOTES.md:22` | 实测 |
+
+**问题**
+
+- P1 华为平板缺席 — 三端同版验证阻塞 — ⑦
+- P2 Windows 脚本启动环境失败 — 新旧 EXE 均在脚本环境于页面启动前退出，实际可见性由桌面窗口与同 PID 日志复核 — ③④
+
+**改动**
+
+- `release-v1125/RELEASE_NOTES.md` — 记录两端覆盖安装、桌面启动复核和产物校验值。
+- `FocusLink/scripts/maintenance/clean-temp-data.mjs` — 通过 Windows 原生解析路径检测 junction。
+- `FocusLink/android/app/src/main/java/app/focuslink/mobile/` — 按系统版本调用通知渠道和窗口 API，旧系统沿用权限设置入口。
+- `FocusLink/vite.config.ts` — 构建读入从干净提交生成的版本文件。与候选提交核对了 739 个构建输入文件。
+
+## 2026-12-07 · `FL-REQ-20261207-SEGMENT-STATS` · 单独删除专注片段与跨端统计
+
+**结论**
+
+源码已实现桌面单段删除和移动端账本修正投影。隔离数据验证通过，真机同版交付阻塞。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 确认框显示整段起止与时长。浏览器用合成账本确认取消后仍有 2 个片段，确认后余 1 个片段、1 条暂停，6 场会话仍在，总量重算为 4 小时 8 分钟 | `FocusLink/src/features/history/SessionLedger.tsx:573` | 实测 |
+| ② | SQLite 专项用例验证删除跨午夜片段后保留同场另一段、暂停与会话，并拒绝删除活动会话的片段 | `FocusLink/tests/finishedSegmentDelete.test.ts:75` | 实测 |
+| ③ | 手机缓存应用已同步的修正。今日次数、最长一轮和近 7 天趋势读取共享自然日统计 | `FocusLink/tests/mobileV2Cache.test.ts:60`、`FocusLink/src/mobile/DashboardView.tsx:173` | 实测 |
+| ④ | 格式、类型、lint、运行时依赖审计通过。专项 9 文件 82 项通过，跨设备合同 6 文件 72 项通过 | `FocusLink/backend-design/TEST_AND_RELEASE.md:20` | 实测 |
+| ⑤ | Web、Cloud 构建与 Android 资源同步通过。标准桌面构建遇到路径解析错误，使用 Vite 原生加载器成功构建桌面 renderer、主进程及 preload | `FocusLink/package.json:38` | 实测 |
+| ⑥ | 当前 Windows 注册表与 EXE 均为 1.12.2，小米为 1.12.4 / versionCode 1399。华为 DBY-W09 无 ADB 端点，最后记录地址连接返回 10060 | `FocusLink/backend-design/TEST_AND_RELEASE.md:155` | 实测 |
+| ⑦ | 全量 196 文件有 194 文件通过，共 1713 项通过、5 项失败。失败在桌面实时连接 4 项和 Windows junction 清理 1 项 | `FocusLink/tests/desktopLiveFocusController.test.ts:656`、`FocusLink/tests/tempDataCleanup.test.ts:53` | 实测 |
+
+**问题**
+
+- P1 未闭合三端门禁 — 华为无 ADB，现有 Windows 与小米安装版本不同，本轮未生成或覆盖安装候选 — ⑥
+- P1 全量测试仍有失败 — 桌面实时夹具与 Windows junction 清理阻断发布 — ⑦
+- P2 桌面运行环境阻断脚本回归 — Electron 以异常码退出，统计冒烟缺少 DevTools 端口文件。单段界面通过隔离浏览器验收 — ①
+
+**处置与门禁**
+
+- `SessionLedger.tsx` 与 `electron/db/index.ts` 接通单段删除。SQLite 保留独立暂停、会话跨度和其他片段。番茄 To-do 已写入的整场记录保留。
+- `deviceSyncV2Service.ts` 与 `src/mobile/v2Cache.ts` 复用现有修正实体。未上传的本机记录按已有队列状态展示，生产协议与云端部署沿用现行版本。
+- Android 单元与 lint 门禁因 Gradle 缓存锁无权限而失败，隔离缓存重试缺离线依赖。自动审批拒绝清理本轮测试目录，生成的隔离测试文件留在忽略目录。三端本轮未安装候选，真实账本保持原样。版本号、候选记录和 `main` 推送待门禁闭合。
+
 ## 2026-12-02 · `FL-UI-20261202-MINI-SHELL-V1121`：小窗外阴影失效、秒轨与展开态排版（v1.12.1）
 
 **结论**

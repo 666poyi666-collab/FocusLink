@@ -274,8 +274,9 @@ final class FocusDesktopOverlayController {
         Rect frame = availableFrame();
         if (!FocusRuntimeSystemSettings.isOverlayUserPositioned(context)) {
             // 未手动拖过：像原生超级岛一样水平居中、竖直落在状态栏那一行。
-            WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
-            Rect bounds = new Rect(metrics.getBounds());
+            Rect bounds = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? windowManager.getCurrentWindowMetrics().getBounds()
+                : frame;
             int statusBarHeight = statusBarHeightPx();
             layoutParams.x = Math.round((bounds.width() - overlayView.getWidth()) / 2f) + bounds.left;
             // 贴在状态栏那一行：底边对齐状态栏底部、留 2dp。

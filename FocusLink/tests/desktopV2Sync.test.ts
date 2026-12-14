@@ -31,6 +31,9 @@ const harness = vi.hoisted(() => ({
   paths: [] as string[],
   connectionCurrent: true,
   claimed: [] as SyncV2OutboxItem[],
+  rotatedToken: null as string | null,
+  invalidated: 0,
+  converged: 0,
 }));
 
 vi.mock('../electron/db/index.js', () => ({
@@ -56,16 +59,37 @@ vi.mock('../electron/db/index.js', () => ({
   listSegments: (sessionId: string) => harness.segments.get(sessionId) ?? [],
 }));
 
+vi.mock('../electron/sync/deviceSyncCredentials.js', () => ({
+  setDeviceSyncToken: (token: string | null) => {
+    harness.rotatedToken = token;
+  },
+}));
+
 vi.mock('../electron/sync/deviceSyncService.js', () => ({
   assertDeviceSyncConnectionCurrent: () => {
     if (!harness.connectionCurrent) throw new Error('stale connection');
   },
-  getDeviceSyncDataConnection: () => harness.connection,
+  getDeviceSyncDataConnection: () =>
+    harness.rotatedToken
+      ? {
+          ...harness.connection,
+          accessToken: harness.rotatedToken,
+          scope: 'scope-2',
+          providerScope: 'provider-account1',
+        }
+      : harness.connection,
+  invalidateDeviceSyncConnection: () => {
+    harness.invalidated += 1;
+  },
   isDeviceSyncConnectionCurrent: () => harness.connectionCurrent,
 }));
 
 vi.mock('../electron/sync/v2OutboxStore.js', () => ({
   migrateLegacyV2State: vi.fn(),
+  convergeOpenV2ConflictsLocally: vi.fn(() => {
+    harness.converged += 1;
+    return { resolvedConflicts: 0, supersededOperations: 0 };
+  }),
   claimV2Outbox: vi.fn(() => ({ leaseId: 'lease', items: harness.claimed.splice(0) })),
   discardPendingV2MutationsForEntity: vi.fn((_scope: string, entityId: string) => {
     harness.discarded.push(entityId);
@@ -122,6 +146,7 @@ import {
   deleteDesktopSessionWithV2Tombstone,
   runDesktopSyncV2,
 } from '../electron/sync/deviceSyncV2Service';
+import { readDeviceSyncHealingStatus } from '../electron/sync/deviceSyncHealingStore';
 
 describe('desktop canonical Sync v2 boundary', () => {
   beforeEach(() => {
@@ -143,6 +168,9 @@ describe('desktop canonical Sync v2 boundary', () => {
     harness.paths = [];
     harness.connectionCurrent = true;
     harness.claimed = [];
+    harness.rotatedToken = null;
+    harness.invalidated = 0;
+    harness.converged = 0;
   });
 
   it('uses only canonical v2 status/exchange routes and never falls back', async () => {
@@ -209,15 +237,110 @@ describe('desktop canonical Sync v2 boundary', () => {
     ]);
   });
 
-  it('records a fixed authentication failure and never includes the device credential', async () => {
+  it('renews an expired credential before declaring needs-repair and retries once', async () => {
+    const rotated = `fl2_account1_desktop1_${'r'.repeat(32)}`;
+    const paths: string[] = [];
+    const authorizations: Array<string | null> = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => json({ error: { code: 'invalid_token' } }, 401)),
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const path = new URL(String(input)).pathname;
+        paths.push(path);
+        const authorization =
+          (init?.headers as Record<string, string> | undefined)?.authorization ?? null;
+        authorizations.push(authorization);
+        if (path === '/sync/v2/status') {
+          if (authorization === `Bearer ${harness.connection.accessToken}`) {
+            return json({ error: { code: 'device_revoked_or_expired' } }, 401);
+          }
+          return json(status(0));
+        }
+        if (path.endsWith('/rotate')) {
+          return json({ accessToken: rotated, expiresAt: Date.now() + 365 * 24 * 60 * 60_000 });
+        }
+        return json(page('c0'));
+      }),
+    );
+
+    await expect(runDesktopSyncV2()).resolves.toMatchObject({ cursor: 'c0' });
+    expect(harness.rotatedToken).toBe(rotated);
+    expect(harness.invalidated).toBe(1);
+    expect(paths).toEqual([
+      '/sync/v2/status',
+      '/sync/v2/devices/device-desktop1/rotate',
+      '/sync/v2/status',
+      '/sync/v2/exchange',
+      '/sync/v2/exchange',
+    ]);
+    expect(authorizations[1]).toBe(`Bearer ${harness.connection.accessToken}`);
+    expect(authorizations[2]).toBe(`Bearer ${rotated}`);
+    expect(readDeviceSyncHealingStatus('scope-2')).toMatchObject({
+      state: 'idle',
+      attempt: 0,
+      nextRetryAt: null,
+      lastErrorCode: null,
+    });
+    expect(harness.meta.get('deviceSync.lastErrorV2.scope-2')).toBe('');
+  });
+
+  it('marks needs-repair only after the refresh exchange is rejected too', async () => {
+    const paths: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const path = new URL(String(input)).pathname;
+        paths.push(path);
+        return json({ error: { code: 'device_revoked_or_expired' } }, 401);
+      }),
     );
     const error = await runDesktopSyncV2().catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ code: 'authentication_failed' });
+    expect(error).toMatchObject({ code: 'credential_repair_required' });
     expect(String(error)).not.toContain(harness.connection.accessToken);
-    expect(harness.meta.get('deviceSync.lastErrorV2.scope-1')).toBe('authentication_failed');
+    expect(paths).toEqual(['/sync/v2/status', '/sync/v2/devices/device-desktop1/rotate']);
+    expect(harness.rotatedToken).toBeNull();
+    expect(readDeviceSyncHealingStatus('scope-1')).toMatchObject({
+      state: 'needs-repair',
+      attempt: 1,
+      nextRetryAt: null,
+      lastErrorCode: 'credential_repair_required',
+    });
+    expect(harness.meta.get('deviceSync.lastErrorV2.scope-1')).toBe('credential_repair_required');
+  });
+
+  it('backs off with a server wait floor instead of repairing the credential', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ error: 'slow down' }, 429, { 'retry-after': '45' })),
+    );
+    const error = await runDesktopSyncV2().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'rate_limited', retryAfterMs: 45_000 });
+    const status = readDeviceSyncHealingStatus('scope-1');
+    expect(status).toMatchObject({
+      state: 'backoff',
+      attempt: 1,
+      lastErrorCode: 'rate_limited',
+    });
+    expect(status.nextRetryAt).not.toBeNull();
+    const wait = (status.nextRetryAt ?? 0) - Date.now();
+    expect(wait).toBeGreaterThan(44_000);
+    expect(wait).toBeLessThanOrEqual(46_000);
+  });
+
+  it('converges open conflicts locally on both edges of a successful round', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const path = new URL(String(input)).pathname;
+        return path === '/sync/v2/status' ? json(status(0)) : json(page('c0'));
+      }),
+    );
+    await expect(runDesktopSyncV2()).resolves.toMatchObject({ cursor: 'c0' });
+    expect(harness.converged).toBe(2);
+    expect(readDeviceSyncHealingStatus('scope-1')).toMatchObject({
+      state: 'idle',
+      attempt: 0,
+      lastErrorCode: null,
+    });
   });
 
   it('discards a page that returns after the captured connection is invalidated', async () => {
@@ -667,6 +790,22 @@ describe('desktop canonical Sync v2 boundary', () => {
       harness.enqueued.filter((mutation) => mutation.entityType === 'focus_ledger_correction_v2'),
     ).toEqual(firstCorrections);
     expect(harness.repairCalls).toBe(2);
+
+    harness.sessions = [{ ...session, activeElapsedMs: 0, updatedAt: 32_000 }];
+    harness.segments.set(session.id, []);
+    harness.pauses.set(session.id, [{ ...pause, segmentId: null, updatedAt: 32_000 }]);
+    await runDesktopSyncV2();
+    const laterCorrection = harness.enqueued
+      .filter((mutation) => mutation.entityType === 'focus_ledger_correction_v2')
+      .at(-1);
+    expect(laterCorrection).toMatchObject({
+      payload: {
+        reason: 'focus_segment_deleted',
+        baseLedgerRevision: 7,
+        createdAt: 32_000,
+        after: { activeElapsedMs: 0, segments: [], pauses: [{ id: pause.id, segmentId: null }] },
+      },
+    });
   });
 });
 
@@ -695,10 +834,10 @@ function page(nextCursor: string) {
   };
 }
 
-function json(value: unknown, statusCode = 200): Response {
+function json(value: unknown, statusCode = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(value), {
     status: statusCode,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
   });
 }
 

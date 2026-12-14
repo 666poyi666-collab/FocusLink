@@ -596,3 +596,475 @@
   /* tab 指示条：framer-motion layout 动画由全局
      MotionConfig reducedMotion="user" 自动降级为瞬时到位 */
 }
+
+/* ─── 7) 跨设备工作台：12 列三栏 + 底部同步健康条 ─────────────────────
+ * 2026-12-08 视觉规格：12 列、卡片间距 16、圆角 12、1px 低对比描边；
+ * 不投影、不做毛玻璃、不用渐变；强调色只出现在在线/离线/异常状态点上；
+ * 字号只用 20 / 14 / 12 / 13 四档，数字统一 tabular-nums。
+ * 圆角 12 用局部 token 表达，避免把桌面 10/14 的公共阶梯改成一次性数字。 */
+.settings-devices {
+  --radius-device-card: 12px;
+  display: grid;
+  gap: 16px;
+  padding: 12px 14px 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-devices-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 16px;
+}
+
+.settings-device-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid rgb(var(--app-border));
+  border-radius: var(--radius-device-card);
+  background: rgb(var(--app-surface));
+  box-shadow: none;
+}
+
+.settings-device-card-self {
+  grid-column: span 4;
+}
+
+.settings-device-card-pair {
+  grid-column: span 3;
+}
+
+.settings-device-card-roster {
+  grid-column: span 5;
+}
+
+.settings-device-card-head {
+  display: flex;
+  min-height: 22px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-device-card-title {
+  margin: 0;
+  color: rgb(var(--app-text));
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.settings-device-meta {
+  min-width: 0;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.settings-device-identity {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.settings-device-name {
+  overflow: hidden;
+  color: rgb(var(--app-text));
+  font-size: 20px;
+  font-weight: 620;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-device-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.settings-device-facts > div {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-device-facts dt {
+  flex-shrink: 0;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+}
+
+.settings-device-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: rgb(var(--app-text));
+  font-size: 14px;
+  font-weight: 560;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-device-number {
+  font-family: var(--font-number);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-device-presence {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.settings-device-presence-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-circle);
+  background: rgb(var(--app-subtle));
+}
+
+.settings-device-presence.is-online .settings-device-presence-dot {
+  background: rgb(var(--app-success));
+}
+
+.settings-device-presence.is-offline .settings-device-presence-dot {
+  background: rgb(var(--app-subtle));
+}
+
+.settings-device-presence.is-error {
+  color: rgb(var(--app-danger));
+}
+
+.settings-device-presence.is-error .settings-device-presence-dot {
+  background: rgb(var(--app-danger));
+}
+
+.settings-device-hint {
+  margin: 0;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-device-lead {
+  margin: 0;
+  color: rgb(var(--app-text));
+  font-size: 14px;
+  font-weight: 620;
+  line-height: 1.35;
+}
+
+.settings-device-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+/* 二维码必须保留浅色静区：深色主题下也使用白底，否则扫描器会把深色边当模块。 */
+.settings-pairing-qr {
+  display: grid;
+  width: 148px;
+  height: 148px;
+  align-self: center;
+  padding: 8px;
+  border: 1px solid rgb(var(--app-border));
+  border-radius: var(--radius-device-card);
+  background: #ffffff;
+  place-items: center;
+}
+
+.settings-pairing-qr-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.settings-pairing-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.settings-pairing-code {
+  color: rgb(var(--app-text));
+  font-family: var(--font-number);
+  font-size: 20px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.settings-pairing-copy {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+
+.settings-pairing-countdown {
+  margin: 0;
+  color: rgb(var(--app-muted));
+  font-size: 13px;
+  text-align: center;
+}
+
+.settings-pairing-empty {
+  display: grid;
+  min-height: 148px;
+  padding: 12px;
+  border: 1px dashed rgb(var(--app-border));
+  border-radius: var(--radius-device-card);
+  place-items: center;
+}
+
+.settings-device-notice {
+  flex-basis: 100%;
+  margin: 0;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-device-notice.tone-success {
+  color: rgb(var(--app-success));
+}
+
+.settings-device-notice.tone-error {
+  color: rgb(var(--app-danger));
+}
+
+.settings-device-notice.tone-info {
+  color: rgb(var(--app-muted));
+}
+
+.settings-device-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-device-item {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgb(var(--app-border));
+}
+
+.settings-device-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.settings-device-item-main {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.settings-device-item-name {
+  overflow: hidden;
+  color: rgb(var(--app-text));
+  font-size: 14px;
+  font-weight: 580;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-device-item-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.settings-device-separator {
+  color: rgb(var(--app-subtle));
+}
+
+.settings-device-current-note {
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.settings-device-empty {
+  margin: 0;
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-device-item .settings-device-remove {
+  min-width: 64px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.settings-device-remove:disabled,
+.settings-device-remove:disabled:hover {
+  border-color: rgb(var(--app-border));
+  color: rgb(var(--app-subtle));
+  cursor: not-allowed;
+}
+
+.settings-device-health {
+  display: grid;
+  gap: 0;
+  border: 1px solid rgb(var(--app-border));
+  border-radius: var(--radius-device-card);
+  background: rgb(var(--app-surface));
+  box-shadow: none;
+}
+
+.settings-device-health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgb(var(--app-border));
+}
+
+.settings-device-health-head > div:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.settings-device-health-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.settings-device-health-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.settings-device-health-fact {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 12px 16px;
+  border-right: 1px solid rgb(var(--app-border));
+}
+
+.settings-device-health-fact:last-child {
+  border-right: 0;
+}
+
+.settings-device-health-label {
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+}
+
+.settings-device-health-value {
+  overflow-wrap: anywhere;
+  color: rgb(var(--app-text));
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.settings-device-health-detail {
+  color: rgb(var(--app-muted));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.settings-device-health-fact.tone-warning .settings-device-health-value {
+  color: rgb(var(--app-warning));
+}
+
+.settings-device-health-fact.tone-danger .settings-device-health-value {
+  color: rgb(var(--app-danger));
+}
+
+.settings-device-health .settings-device-notice {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+/* 1100px 以下设置分区改为上下排布，内容区反而更宽；三栏改等宽，
+   避免 3 列卡片把 148px 的二维码压出边框。 */
+@media (max-width: 1099px) {
+  .settings-device-card-self,
+  .settings-device-card-pair,
+  .settings-device-card-roster {
+    grid-column: span 4;
+  }
+}
+
+@media (max-width: 860px) {
+  .settings-device-card-self,
+  .settings-device-card-pair,
+  .settings-device-card-roster {
+    grid-column: span 12;
+  }
+
+  .settings-device-health-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-device-health-fact:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .settings-device-health-fact:nth-child(-n + 2) {
+    border-bottom: 1px solid rgb(var(--app-border));
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-devices {
+    padding: 8px 4px 12px;
+  }
+
+  .settings-device-health-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-device-health-actions {
+    justify-content: flex-end;
+  }
+
+  .settings-device-health-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-device-health-fact {
+    border-right: 0;
+    border-bottom: 1px solid rgb(var(--app-border));
+  }
+
+  .settings-device-health-fact:last-child {
+    border-bottom: 0;
+  }
+}

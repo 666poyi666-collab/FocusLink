@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import com.getcapacitor.JSObject;
 
@@ -34,9 +35,11 @@ public final class DebugIslandReceiver extends BroadcastReceiver {
         }
         if (!ACTION_POST.equals(intent.getAction())) return;
 
-        manager.createNotificationChannel(
-            new NotificationChannel(CHANNEL_ID, "调试岛通知", NotificationManager.IMPORTANCE_LOW)
-        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                new NotificationChannel(CHANNEL_ID, "调试岛通知", NotificationManager.IMPORTANCE_LOW)
+            );
+        }
         JSObject payload = new JSObject()
             .put("state", FocusRuntimeContract.STATE_RUNNING)
             .put("sessionId", "debug-island")

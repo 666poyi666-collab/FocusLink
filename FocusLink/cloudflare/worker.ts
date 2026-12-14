@@ -158,7 +158,10 @@ export default {
       CANONICAL_AUTHORITY_ROUTES.get(url.pathname) ??
       (/^\/sync\/v2\/devices\/device-[A-Za-z0-9-]{6,194}\/revoke$/.test(url.pathname)
         ? url.pathname.replace(/^\/sync\/v2/, '/v2')
-        : null);
+        : // 凭据续期：401 时客户端打 rotate 换新凭据，没有这条映射就只能落 needs-repair 重配对。
+          /^\/sync\/v2\/devices\/device-[A-Za-z0-9-]{6,194}\/rotate$/.test(url.pathname)
+          ? url.pathname.replace(/^\/sync\/v2/, '/v2')
+          : null);
     if (!authorityPath) return errorJson(404, 'not_found', 'route not found');
     if (request.method === 'OPTIONS') return preflight(request, env);
 

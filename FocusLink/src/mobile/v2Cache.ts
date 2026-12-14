@@ -13,7 +13,16 @@ import {
   validateDeviceSyncBundle,
   type DeviceSyncSessionBundle,
 } from '@shared/sync/deviceProtocol';
-import type { FocusLedgerV2, FocusMetadataV2, SyncV2Change } from '@shared/sync/v2Protocol';
+import type {
+  FocusLedgerCorrectionV2,
+  FocusLedgerV2,
+  FocusMetadataV2,
+  SyncV2Change,
+} from '@shared/sync/v2Protocol';
+import {
+  selectFocusLedgerCorrection,
+  type FocusProjectionCorrection,
+} from '@shared/sync/focusMcpProjection';
 import { openMobileDatabase, type CachedBundle } from './cache';
 import {
   findMobileV2ConflictForResolutionOpId,
@@ -240,6 +249,9 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
           states.set(key, state);
           entityStore.put(state);
           affected.add(change.entityId);
+          if (change.entityType === 'focus_ledger_correction_v2' && existing?.baseSnapshot) {
+            affected.add((existing.baseSnapshot as FocusLedgerCorrectionV2).sessionId);
+          }
           historyStore.put({
             opId: `remote-${change.changeSeq}`,
             entityType: change.entityType,
@@ -249,6 +261,29 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
             errorCode: null,
             completedAt: Date.now(),
           });
+        }
+
+        const correctionsBySession = new Map<
+          string,
+          Array<FocusProjectionCorrection & { changeSeq: number }>
+        >();
+        for (const state of states.values()) {
+          if (
+            state.entityType !== 'focus_ledger_correction_v2' ||
+            state.deleted ||
+            !state.baseSnapshot
+          )
+            continue;
+          const payload = state.baseSnapshot as FocusLedgerCorrectionV2;
+          const corrections = correctionsBySession.get(payload.sessionId) ?? [];
+          corrections.push({
+            payload,
+            revision: state.confirmedRevision,
+            changeSeq: state.changeSeq ?? 0,
+          });
+          correctionsBySession.set(payload.sessionId, corrections);
+          // Older clients already persisted correction entities while leaving their bundle unchanged.
+          affected.add(payload.sessionId);
         }
 
         let imported = 0;
@@ -261,15 +296,31 @@ export async function applyMobileV2ChangesAndCheckpoint(input: {
             continue;
           }
           if (!ledger?.baseSnapshot || !metadata?.baseSnapshot || metadata.deleted) continue;
+          const base = ledger.baseSnapshot as FocusLedgerV2;
+          const correction = selectFocusLedgerCorrection(
+            { payload: base, revision: ledger.confirmedRevision },
+            correctionsBySession.get(entityId) ?? [],
+          );
           const bundle = joinV2Bundle(
-            ledger.baseSnapshot as FocusLedgerV2,
+            correction?.payload.after ?? base,
             metadata.baseSnapshot as FocusMetadataV2,
           );
           const validation = validateDeviceSyncBundle(bundle);
           if (!validation.ok)
             throw new Error(`远端 v2 会话无法物化：${validation.error ?? 'invalid'}`);
           const revision = Math.max(ledger.confirmedRevision, metadata.confirmedRevision);
-          const changeSeq = Math.max(ledger.changeSeq ?? 0, metadata.changeSeq ?? 0);
+          const changeSeq = Math.max(
+            ledger.changeSeq ?? 0,
+            metadata.changeSeq ?? 0,
+            correction?.changeSeq ?? 0,
+          );
+          const previous = cachedById.get(entityId);
+          if (
+            previous?.revision === revision &&
+            previous.changeSeq === changeSeq &&
+            fingerprintDeviceSyncValue(previous.bundle) === fingerprintDeviceSyncValue(bundle)
+          )
+            continue;
           bundleStore.put({
             entityId,
             revision,
@@ -323,7 +374,19 @@ function joinV2Bundle(ledger: FocusLedgerV2, metadata: FocusMetadataV2): DeviceS
       createdAt: ledger.startedAt,
       updatedAt: Math.max(metadata.updatedAt, ledger.endedAt),
     },
-    segments: ledger.segments,
+    // 桌面把这些本机字段写进了账本 payload（cloudFocusId 是滴答记录 ID，
+    // tomatodoRecordName 是 PC 本机记录名，都在片段白名单之外）。不在这里剥掉，
+    // 对端一校验就整页放弃，游标会永远停在同一处。
+    segments: Array.isArray(ledger.segments)
+      ? ledger.segments.map((segment) => {
+          // cloudFocusId 与 tomatodoRecordName 都是桌面本机字段，不在跨设备片段
+          // 白名单里。不剥掉的话对端一校验就整页放弃，游标会永远停在同一处。
+          const portable = { ...segment } as Record<string, unknown>;
+          delete portable.cloudFocusId;
+          delete portable.tomatodoRecordName;
+          return portable as unknown as (typeof ledger.segments)[number];
+        })
+      : ledger.segments,
     pauses: ledger.pauses,
   };
 }

@@ -1,8 +1,8 @@
 import { memo, useEffect, useState } from 'react';
-import type { FocusSession, TomatodoSubject } from '@shared/types';
+import type { FocusSegment, FocusSession, TomatodoSubject } from '@shared/types';
 import type { SessionDetail, TomatodoSyncStatus } from '@shared/ipc/api';
 import { formatDuration, formatMinutes } from '../../lib/time';
-import { formatLedgerClock, formatLedgerSpan } from './ledgerTimeFormat';
+import { formatLedgerClock, formatLedgerSpan, isSameLedgerDay } from './ledgerTimeFormat';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { TomatodoSubjectChips } from './TomatodoSubjectChips';
 
@@ -24,6 +24,9 @@ interface Props {
   /** 每个会话在当前范围内真正发生的专注时长（analytics.sessionActive，按片段精确裁切） */
   clippedActiveBySession?: Readonly<Record<string, number>>;
 }
+
+type DeleteTarget =
+  { session: FocusSession; segment: null } | { session: FocusSession; segment: FocusSegment };
 
 /* 片段/暂停落在 [rangeStart, rangeEnd) 内真正发生的毫秒数。
    完全落在范围内时原样返回（不做比例换算，避免取整漂移）；
@@ -214,7 +217,7 @@ function SessionLedgerImpl({
      FL-UI-20261004-STATS-DELETE）。本组件自己记住刚删掉的会话 id，让列表与读数
      立刻收敛，不必等 analytics 重新取数回来。 */
   const [removedIds, setRemovedIds] = useState<string[]>([]);
-  const [deleteTarget, setDeleteTarget] = useState<FocusSession | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const visibleSessions = removedIds.length
     ? sessions.filter((session) => !removedIds.includes(session.id))
@@ -287,6 +290,7 @@ function SessionLedgerImpl({
           end: segment.endedAt,
           ms: segment.activeElapsedMs,
           linked: Boolean(segment.taskId),
+          segment,
         })),
         ...current.pauses.map((pause) => ({
           id: pause.id,
@@ -296,6 +300,7 @@ function SessionLedgerImpl({
           end: pause.pauseEndedAt,
           ms: pause.durationMs,
           linked: false,
+          segment: null,
         })),
       ].sort((a, b) => a.start - b.start)
     : [];
@@ -334,6 +339,12 @@ function SessionLedgerImpl({
     (selectedClippedActiveMs !== selected.activeElapsedMs ||
       (current !== null && selectedClippedPauseMs !== selected.pauseElapsedMs)),
   );
+  const selectedCrossDay = selected
+    ? !isSameLedgerDay(
+        selected.startedAt,
+        selected.endedAt ?? selected.startedAt + Math.max(0, selected.wallElapsedMs),
+      )
+    : false;
   const titleOf = (session: FocusSession) =>
     session.title || session.defaultTaskTitle || '专注会话';
   const linkedLabel = (session: FocusSession) =>
@@ -354,18 +365,25 @@ function SessionLedgerImpl({
   };
   /* 进行中的会话由主进程拒绝删除（ipc.ts sessions:delete）。这里直接给出同一条
      规则，避免让用户点一次必然失败的按钮。 */
-  const sessionInProgress = Boolean(selected && !selected.endedAt);
+  const sessionInProgress = selected?.endedAt === null;
   const performDelete = async () => {
     const target = deleteTarget;
     setDeleteTarget(null);
     if (!target) return;
     setDeleting(true);
     try {
-      await window.focuslink.sessions.delete(target.id);
-      setRemovedIds((ids) => (ids.includes(target.id) ? ids : [...ids, target.id]));
-      setDetail(null);
-      notify('会话记录已删除');
-      onDeleted(target.id);
+      if (target.segment) {
+        await window.focuslink.segments.delete(target.segment.id);
+        notify('专注片段已删除');
+      } else {
+        await window.focuslink.sessions.delete(target.session.id);
+        setRemovedIds((ids) =>
+          ids.includes(target.session.id) ? ids : [...ids, target.session.id],
+        );
+        setDetail(null);
+        notify('会话记录已删除');
+        onDeleted(target.session.id);
+      }
     } catch (cause) {
       notify(`删除失败：${cause instanceof Error ? cause.message : String(cause)}`);
     } finally {
@@ -400,6 +418,14 @@ function SessionLedgerImpl({
           const cardActiveMs =
             clippedActive === undefined ? session.activeElapsedMs : clippedActive;
           const cardClipped = cardActiveMs !== session.activeElapsedMs;
+          /* 行首读数是「当前范围切片」而不是整段：跨午夜会话在当天视图里
+             从 00:00 起算，用户不会再把它读成 18:43 一直拖到次日 10:28。
+             整段真实起止放在 title 与深潜区，点开就能对照。 */
+          const sessionEnd =
+            session.endedAt ?? session.startedAt + Math.max(0, session.wallElapsedMs);
+          const sliceStart = Math.max(session.startedAt, range.start);
+          const sliceEnd = Math.min(sessionEnd, range.end + 1);
+          const crossDay = !isSameLedgerDay(session.startedAt, sessionEnd);
           return (
             <div
               key={session.id}
@@ -412,8 +438,14 @@ function SessionLedgerImpl({
                 onClick={() => onSelect(session.id)}
               >
                 <span className="sc-top">
-                  <span className="sc-time-pill">
-                    {formatLedgerClock(session.startedAt, session.endedAt)}
+                  <span className="sc-time-wrap">
+                    <span
+                      className="sc-time-pill"
+                      title={`整段 ${formatLedgerClock(session.startedAt, session.endedAt)}`}
+                    >
+                      {formatLedgerSpan(sliceStart, sliceEnd, range.start)}
+                    </span>
+                    {crossDay && <span className="sc-scope-note scope-badge">跨天</span>}
                   </span>
                   <span
                     className="sc-dur"
@@ -431,15 +463,7 @@ function SessionLedgerImpl({
                 </span>
               </button>
               <div className="sc-footer">
-                <span className="sc-meta">
-                  {linkedLabel(session)}
-                  {cardClipped && (
-                    <span className="sc-scope-note">
-                      {' '}
-                      · 整段 {formatMinutes(session.activeElapsedMs)}
-                    </span>
-                  )}
-                </span>
+                <span className="sc-meta">{linkedLabel(session)}</span>
                 <button
                   type="button"
                   className="sc-link-btn"
@@ -460,13 +484,14 @@ function SessionLedgerImpl({
           <div className="dd-head">
             <h4 id="ddTitle">{titleOf(selected)}</h4>
             <p id="ddMeta">
+              <span className="dd-meta-label">整段</span>{' '}
               {formatLedgerClock(selected.startedAt, selected.endedAt)} · 总历时{' '}
               {formatDuration(selected.wallElapsedMs)}
             </p>
-            {sessionScoped && (
+            {(selectedCrossDay || sessionScoped) && (
               <p className="dd-scope-note" id="ddScopeNote">
-                当前范围之外的时长不计入统计 · 整段 专注 {formatMinutes(selected.activeElapsedMs)}
-                {' / '}暂停 {formatMinutes(selected.pauseElapsedMs)}
+                {selectedCrossDay && <span className="scope-badge">跨天</span>}
+                {sessionScoped && <span className="scope-badge">按范围裁切</span>}
               </p>
             )}
           </div>
@@ -528,7 +553,7 @@ function SessionLedgerImpl({
                   {Boolean(rows.length) && !shownRows.length && (
                     <p className="ledger-empty">这条会话在当前范围内没有片段或暂停。</p>
                   )}
-                  {shownRows.map((row) => (
+                  {shownRows.map(({ segment, ...row }) => (
                     <div className="seg-mini-row" key={row.id}>
                       <div className="seg-row-top">
                         <div className="seg-name-wrap">
@@ -542,17 +567,33 @@ function SessionLedgerImpl({
                       <div className="seg-time-sub">
                         {formatLedgerSpan(row.start, row.end, selected.startedAt)}
                       </div>
-                      {row.kind === 'focus' && (
-                        <button
-                          type="button"
-                          className="sc-link-btn"
-                          onClick={(event) => {
-                            event.currentTarget.focus();
-                            onLink(selected, row.id);
-                          }}
-                        >
-                          {row.linked ? '更换任务' : '关联片段'}
-                        </button>
+                      {segment && (
+                        <div className="seg-row-actions">
+                          <button
+                            type="button"
+                            className="sc-link-btn"
+                            onClick={(event) => {
+                              event.currentTarget.focus();
+                              onLink(selected, row.id);
+                            }}
+                          >
+                            {row.linked ? '更换任务' : '关联片段'}
+                          </button>
+                          {!sessionInProgress && segment.endedAt !== null && (
+                            <button
+                              type="button"
+                              className="sc-link-btn ledger-delete-btn"
+                              aria-label={`删除片段 ${row.title}`}
+                              disabled={deleting}
+                              onClick={(event) => {
+                                event.currentTarget.focus();
+                                setDeleteTarget({ session: selected, segment });
+                              }}
+                            >
+                              删除片段
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   ))}
@@ -583,10 +624,10 @@ function SessionLedgerImpl({
                 disabled={sessionInProgress || deleting}
                 onClick={(event) => {
                   event.currentTarget.focus();
-                  setDeleteTarget(selected);
+                  setDeleteTarget({ session: selected, segment: null });
                 }}
               >
-                删除记录
+                删除整场
               </button>
             </div>
           </div>
@@ -597,13 +638,15 @@ function SessionLedgerImpl({
       <ConfirmDialog
         open={deleteTarget !== null}
         danger
-        title="删除记录"
+        title={deleteTarget?.segment ? '删除专注片段' : '删除记录'}
         description={
-          deleteTarget
-            ? `${titleOf(deleteTarget)}\n${new Date(deleteTarget.startedAt).toLocaleString('zh-CN')} 开始 · 有效专注 ${formatMinutes(deleteTarget.activeElapsedMs)}\n删除后 FocusLink 本地记录永久删除；番茄 To-do 只清理本机记录，不代表远端记录已验证删除。此操作不可撤销。`
-            : undefined
+          deleteTarget?.segment
+            ? `${formatLedgerClock(deleteTarget.segment.startedAt, deleteTarget.segment.endedAt)} · 整段专注 ${formatMinutes(deleteTarget.segment.activeElapsedMs)}\n将永久删除完整片段，包括其他日期的部分。其余片段、暂停和已写入番茄 To-do 的整场记录会保留。`
+            : deleteTarget
+              ? `${titleOf(deleteTarget.session)}\n${new Date(deleteTarget.session.startedAt).toLocaleString('zh-CN')} 开始 · 有效专注 ${formatMinutes(deleteTarget.session.activeElapsedMs)}\n删除后 FocusLink 本地记录永久删除；番茄 To-do 只清理本机记录，不代表远端记录已验证删除。此操作不可撤销。`
+              : undefined
         }
-        confirmLabel="删除记录"
+        confirmLabel={deleteTarget?.segment ? '删除片段' : '删除记录'}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
           void performDelete();

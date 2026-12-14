@@ -237,7 +237,8 @@ describe('v0.12.86 mobile continuous work surface contracts', () => {
       'box-shadow': 'none',
     });
     expectScopedRule(root, '.dashboard-primary-value', {
-      'font-size': '44px',
+      // 字号已收敛到 --m-display-size（44px），行高保持 48px。
+      'font-size': 'var(--m-display-size)',
       'line-height': '48px',
     });
     // 通用空态组件：虚线框 + 32/16 内边距，没有 min-height。

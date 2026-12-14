@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSessionAnalytics } from '@shared/sessionAnalytics';
+import { buildSessionAnalytics, includesFocusSessionInDailyLedger } from '@shared/sessionAnalytics';
 import type { FocusSegment, FocusSession, PauseEvent } from '@shared/types';
 
 const day = new Date(2026, 6, 18, 0, 0, 0, 0).getTime();
@@ -479,9 +479,12 @@ describe('buildSessionAnalytics edge cases', () => {
        会话数」。此前按「会话与当天重叠」计数，于是同一条跨夜会话在昨天和今天各 +1，
        页头「N 个专注会话」比真实专注过的会话数虚高。 */
     expect(today.daily[0]).toMatchObject({ activeMs: 0, sessionCount: 0 });
-    // 会话仍然与范围重叠，所以还留在列表里（用户能点开看片段），只是不再算作「专注会话」。
+    // 区间相交的记录保留给暂停统计，单日专注账本单独判断可见性。
     expect(today.sessions).toHaveLength(1);
     expect(today.sessionActive).toEqual([{ sessionId: 'cross-night', activeMs: 0 }]);
+    expect(includesFocusSessionInDailyLedger(crossNight, today.sessionActive[0].activeMs)).toBe(
+      false,
+    );
     expect(today.totals.activeMs).toBe(0);
     expect(today.totals.sessionCount).toBe(0);
     /* v1.6.0：暂停也按自然日 0 点切分，今天「观察」到了 00:00–08:00 那段暂停，
@@ -495,6 +498,11 @@ describe('buildSessionAnalytics edge cases', () => {
       estimatedFocusMs: 0,
       estimatedPauseMs: 0,
     });
+
+    const yesterday = buildSessionAnalytics({ start: day, end: nextDay - 1 }, source);
+    expect(includesFocusSessionInDailyLedger(crossNight, yesterday.sessionActive[0].activeMs)).toBe(
+      true,
+    );
 
     // 覆盖两天的范围：同一份数据必须把 41 分钟完整算在昨天。
     const bothDays = buildSessionAnalytics({ start: day, end: nextDay + 24 * hour - 1 }, source);
@@ -513,5 +521,674 @@ describe('buildSessionAnalytics edge cases', () => {
       focusMs: 0,
       estimatedFocusMs: 0,
     });
+  });
+
+  it('keeps an active session and a sub-minute finished session visible on its selected day', () => {
+    expect(includesFocusSessionInDailyLedger(session({ status: 'active', endedAt: null }), 0)).toBe(
+      true,
+    );
+    expect(includesFocusSessionInDailyLedger(session(), 1_000)).toBe(true);
+    expect(includesFocusSessionInDailyLedger(session(), undefined)).toBe(false);
+  });
+});
+
+describe('SessionDaySlice natural-day slices', () => {
+  const HOUR = 60 * 60 * 1000;
+  const nextDay = new Date(2026, 6, 19, 0, 0, 0, 0).getTime();
+
+  function expectWithinOneMs(actual: number, expected: number): void {
+    expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+  }
+
+  function crossDayFixture() {
+    const crossSession = session({
+      id: 'cross-day',
+      startedAt: day + 22 * HOUR,
+      endedAt: nextDay + 2 * HOUR,
+      activeElapsedMs: 3 * HOUR,
+      pauseElapsedMs: HOUR,
+      wallElapsedMs: 4 * HOUR,
+    });
+    const firstSegment = segment({
+      id: 'cross-first',
+      sessionId: crossSession.id,
+      startedAt: day + 22 * HOUR,
+      endedAt: day + 23.5 * HOUR,
+      activeElapsedMs: 1.5 * HOUR,
+    });
+    const crossPause = pause({
+      id: 'cross-pause',
+      sessionId: crossSession.id,
+      segmentId: firstSegment.id,
+      pauseStartedAt: day + 23.5 * HOUR,
+      pauseEndedAt: nextDay + 0.5 * HOUR,
+      durationMs: HOUR,
+    });
+    const secondSegment = segment({
+      id: 'cross-second',
+      sessionId: crossSession.id,
+      startedAt: nextDay + 0.5 * HOUR,
+      endedAt: nextDay + 2 * HOUR,
+      activeElapsedMs: 1.5 * HOUR,
+    });
+    return {
+      crossSession,
+      firstSegment,
+      crossPause,
+      secondSegment,
+      source: {
+        sessions: [crossSession],
+        segments: [firstSegment, secondSegment],
+        pauses: [crossPause],
+      },
+    };
+  }
+
+  it('splits a cross-midnight session by natural day and keeps the active sum invariant', () => {
+    const { crossSession, source } = crossDayFixture();
+    const result = buildSessionAnalytics({ start: day, end: nextDay + 24 * HOUR - 1 }, source);
+
+    expect(result.daySlices.map((slice) => slice.date)).toEqual(['2026-07-18', '2026-07-19']);
+    expect(result.daySlices[0]).toMatchObject({
+      sessionId: 'cross-day',
+      start: day + 22 * HOUR,
+      end: nextDay,
+      activeMs: 1.5 * HOUR,
+      pauseMs: 0.5 * HOUR,
+      crossDay: true,
+    });
+    expect(result.daySlices[1]).toMatchObject({
+      sessionId: 'cross-day',
+      start: nextDay,
+      end: nextDay + 2 * HOUR,
+      activeMs: 1.5 * HOUR,
+      pauseMs: 0.5 * HOUR,
+      crossDay: true,
+    });
+    expectWithinOneMs(
+      result.daySlices.reduce((sum, slice) => sum + slice.activeMs, 0),
+      crossSession.activeElapsedMs,
+    );
+  });
+
+  it('keeps a single-day query free of the neighbouring day slice', () => {
+    const { source } = crossDayFixture();
+    const result = buildSessionAnalytics({ start: nextDay, end: nextDay + 24 * HOUR - 1 }, source);
+
+    expect(result.daySlices).toHaveLength(1);
+    expect(result.daySlices[0]).toMatchObject({
+      date: '2026-07-19',
+      start: nextDay,
+      end: nextDay + 2 * HOUR,
+      activeMs: 1.5 * HOUR,
+      pauseMs: 0.5 * HOUR,
+      crossDay: true,
+    });
+    expect(result.daySlices.some((slice) => slice.date === '2026-07-18')).toBe(false);
+    // 范围内不变式：切片之和必须等于同一次调用的 sessionActive，不能因裁剪丢时间。
+    const sessionActive = result.sessionActive.find((item) => item.sessionId === 'cross-day');
+    expectWithinOneMs(
+      result.daySlices.reduce((sum, slice) => sum + slice.activeMs, 0),
+      sessionActive?.activeMs ?? 0,
+    );
+  });
+
+  it('does not emit a next-day 0ms ghost slice when the session ends exactly at midnight', () => {
+    const halfHour = 30 * 60 * 1000;
+    const endsAtMidnight = session({
+      id: 'ends-at-midnight',
+      startedAt: nextDay - halfHour,
+      endedAt: nextDay,
+      activeElapsedMs: halfHour,
+      pauseElapsedMs: 0,
+      wallElapsedMs: halfHour,
+    });
+    const result = buildSessionAnalytics(
+      { start: day, end: nextDay + 24 * HOUR - 1 },
+      {
+        sessions: [endsAtMidnight],
+        segments: [
+          segment({
+            id: 'midnight-segment',
+            sessionId: endsAtMidnight.id,
+            startedAt: endsAtMidnight.startedAt,
+            endedAt: nextDay,
+            activeElapsedMs: halfHour,
+          }),
+        ],
+        pauses: [],
+      },
+    );
+
+    expect(result.daySlices).toHaveLength(1);
+    expect(result.daySlices[0]).toMatchObject({
+      date: '2026-07-18',
+      start: nextDay - halfHour,
+      end: nextDay,
+      crossDay: false,
+    });
+    expect(result.daySlices.some((slice) => slice.date === '2026-07-19')).toBe(false);
+  });
+
+  it('clips a running session to now and keeps fullEnd null', () => {
+    const now = nextDay + 30 * 60 * 1000;
+    const running = session({
+      id: 'running-cross',
+      status: 'active',
+      startedAt: day + 23.5 * HOUR,
+      endedAt: null,
+      activeElapsedMs: HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: HOUR,
+    });
+    const result = buildSessionAnalytics(
+      { start: day, end: nextDay + 24 * HOUR - 1 },
+      {
+        sessions: [running],
+        segments: [
+          segment({
+            id: 'running-segment',
+            sessionId: running.id,
+            startedAt: running.startedAt,
+            endedAt: null,
+            activeElapsedMs: HOUR,
+          }),
+        ],
+        pauses: [],
+      },
+      now,
+    );
+
+    expect(result.daySlices.map((slice) => slice.date)).toEqual(['2026-07-18', '2026-07-19']);
+    expect(result.daySlices[0]).toMatchObject({
+      start: running.startedAt,
+      end: nextDay,
+      fullStart: running.startedAt,
+      fullEnd: null,
+      crossDay: true,
+    });
+    expect(result.daySlices[1]).toMatchObject({
+      start: nextDay,
+      end: now,
+      fullStart: running.startedAt,
+      fullEnd: null,
+      crossDay: true,
+    });
+    expectWithinOneMs(
+      result.daySlices.reduce((sum, slice) => sum + slice.activeMs, 0),
+      running.activeElapsedMs,
+    );
+  });
+
+  it('clips cross-midnight pause copies to each day without returning originals', () => {
+    const { crossPause, source } = crossDayFixture();
+    const result = buildSessionAnalytics({ start: day, end: nextDay + 24 * HOUR - 1 }, source);
+
+    const firstDayPause = result.daySlices[0].pauses[0];
+    const secondDayPause = result.daySlices[1].pauses[0];
+    expect(firstDayPause).not.toBe(crossPause);
+    expect(secondDayPause).not.toBe(crossPause);
+    expect(firstDayPause).toMatchObject({
+      pauseStartedAt: day + 23.5 * HOUR,
+      pauseEndedAt: nextDay,
+      durationMs: 0.5 * HOUR,
+    });
+    expect(secondDayPause).toMatchObject({
+      pauseStartedAt: nextDay,
+      pauseEndedAt: nextDay + 0.5 * HOUR,
+      durationMs: 0.5 * HOUR,
+    });
+    expect(crossPause.pauseStartedAt).toBe(day + 23.5 * HOUR);
+    expect(crossPause.pauseEndedAt).toBe(nextDay + 0.5 * HOUR);
+  });
+
+  it('keeps crossDay=false for a single-day session and returns fresh copies', () => {
+    const source = { sessions: [session()], segments: [segment()], pauses: [pause()] };
+    const result = buildSessionAnalytics({ start: day, end: day + 24 * HOUR - 1 }, source);
+
+    expect(result.daySlices).toHaveLength(1);
+    expect(result.daySlices[0]).toMatchObject({
+      sessionId: 'session-1',
+      date: '2026-07-18',
+      start: day + 9 * HOUR,
+      end: day + 10 * HOUR,
+      activeMs: 45 * 60 * 1000,
+      pauseMs: 15 * 60 * 1000,
+      crossDay: false,
+      fullStart: day + 9 * HOUR,
+      fullEnd: day + 10 * HOUR,
+    });
+    expect(result.daySlices[0].segments[0]).not.toBe(source.segments[0]);
+    expect(result.daySlices[0].pauses[0]).not.toBe(source.pauses[0]);
+    expect(source.segments[0].startedAt).toBe(day + 9 * HOUR);
+    expect(source.pauses[0].pauseStartedAt).toBe(day + 9.75 * HOUR);
+  });
+
+  it('allocates a duration-only session across natural days without inventing records', () => {
+    const legacy = session({
+      id: 'legacy-cross',
+      startedAt: day + 22 * HOUR,
+      endedAt: nextDay + 2 * HOUR,
+      activeElapsedMs: 2 * HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: 4 * HOUR,
+    });
+    const result = buildSessionAnalytics(
+      { start: day, end: nextDay + 24 * HOUR - 1 },
+      { sessions: [legacy], segments: [], pauses: [] },
+    );
+
+    expect(result.daySlices).toHaveLength(2);
+    expect(
+      result.daySlices.every((slice) => slice.segments.length === 0 && slice.pauses.length === 0),
+    ).toBe(true);
+    expectWithinOneMs(
+      result.daySlices.reduce((sum, slice) => sum + slice.activeMs, 0),
+      legacy.activeElapsedMs,
+    );
+  });
+
+  it('marks every day of a multi-day session as crossDay and preserves the sum', () => {
+    const thirdDay = new Date(2026, 6, 20, 0, 0, 0, 0).getTime();
+    const multi = session({
+      id: 'multi-day',
+      startedAt: day + 23 * HOUR,
+      endedAt: thirdDay + HOUR,
+      activeElapsedMs: 2 * HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: 26 * HOUR,
+    });
+    const result = buildSessionAnalytics(
+      { start: day, end: thirdDay + 24 * HOUR - 1 },
+      {
+        sessions: [multi],
+        segments: [
+          segment({
+            id: 'multi-segment',
+            sessionId: multi.id,
+            startedAt: multi.startedAt,
+            endedAt: multi.endedAt,
+            activeElapsedMs: 2 * HOUR,
+          }),
+        ],
+        pauses: [],
+      },
+    );
+
+    expect(result.daySlices.map((slice) => slice.date)).toEqual([
+      '2026-07-18',
+      '2026-07-19',
+      '2026-07-20',
+    ]);
+    expect(result.daySlices.map((slice) => slice.crossDay)).toEqual([true, true, true]);
+    expectWithinOneMs(
+      result.daySlices.reduce((sum, slice) => sum + slice.activeMs, 0),
+      multi.activeElapsedMs,
+    );
+  });
+});
+
+describe('SessionAnalyticsPauseSummary', () => {
+  const MIN = 60 * 1000;
+  const HOUR = 60 * MIN;
+  const windowStart = day + 10 * HOUR;
+  const range = { start: windowStart, end: windowStart + HOUR - 1 };
+
+  function sourceWithPauses(pauses: PauseEvent[]) {
+    return {
+      sessions: [
+        session({
+          id: 'session-1',
+          startedAt: windowStart - 30 * MIN,
+          endedAt: windowStart + 2 * HOUR,
+          activeElapsedMs: HOUR,
+          pauseElapsedMs: 40 * MIN,
+          wallElapsedMs: 2.5 * HOUR,
+        }),
+      ],
+      segments: [],
+      pauses,
+    };
+  }
+
+  it('clips intersecting pauses into the window and counts only in-window starts', () => {
+    const crossingStart = pause({
+      id: 'pause-cross-start',
+      sessionId: 'session-1',
+      segmentId: null,
+      pauseStartedAt: windowStart - 30 * MIN,
+      pauseEndedAt: windowStart + 20 * MIN,
+      durationMs: 50 * MIN,
+    });
+    const inside = pause({
+      id: 'pause-inside',
+      sessionId: 'session-1',
+      segmentId: null,
+      pauseStartedAt: windowStart + 25 * MIN,
+      pauseEndedAt: windowStart + 35 * MIN,
+      durationMs: 10 * MIN,
+    });
+    const crossingEnd = pause({
+      id: 'pause-cross-end',
+      sessionId: 'session-1',
+      segmentId: null,
+      pauseStartedAt: windowStart + 50 * MIN,
+      pauseEndedAt: windowStart + 90 * MIN,
+      durationMs: 40 * MIN,
+    });
+
+    const result = buildSessionAnalytics(
+      range,
+      sourceWithPauses([crossingStart, inside, crossingEnd]),
+    );
+
+    // 起点在窗口外的暂停不计入 count，但裁剪后的 20 分钟仍要进 totalMs。
+    expect(result.pauseSummary.count).toBe(2);
+    expect(result.pauseSummary.totalMs).toBe(40 * MIN);
+    expect(result.pauseSummary.longestMs).toBe(20 * MIN);
+    expect(result.pauseSummary.averageMs).toBe(20 * MIN);
+    expect(result.pauseSummary.items).toEqual([
+      { start: windowStart, end: windowStart + 20 * MIN, durationMs: 20 * MIN },
+      { start: windowStart + 25 * MIN, end: windowStart + 35 * MIN, durationMs: 10 * MIN },
+      { start: windowStart + 50 * MIN, end: windowStart + HOUR, durationMs: 10 * MIN },
+    ]);
+    // 汇总与日聚合的暂停总时长必须同源。
+    expect(result.totals.pauseMs).toBe(40 * MIN);
+    // items 是裁剪后的新对象，原记录不得被改写。
+    expect(result.pauseSummary.items[0]).not.toBe(crossingStart);
+    expect(crossingStart.pauseStartedAt).toBe(windowStart - 30 * MIN);
+    expect(crossingStart.pauseEndedAt).toBe(windowStart + 20 * MIN);
+    expect(crossingStart.durationMs).toBe(50 * MIN);
+  });
+
+  it('returns zeros for an empty window and ignores pauses from out-of-range sessions', () => {
+    const outsideSession = session({
+      id: 'outside-session',
+      startedAt: day - 24 * HOUR,
+      endedAt: day - 23 * HOUR,
+      activeElapsedMs: HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: HOUR,
+    });
+    const outsidePause = pause({
+      id: 'outside-pause',
+      sessionId: 'outside-session',
+      pauseStartedAt: day - 23.5 * HOUR,
+      pauseEndedAt: day - 23 * HOUR,
+      durationMs: 30 * MIN,
+    });
+    const result = buildSessionAnalytics(range, {
+      sessions: [outsideSession],
+      segments: [],
+      pauses: [outsidePause],
+    });
+
+    expect(result.pauseSummary).toEqual({
+      count: 0,
+      totalMs: 0,
+      longestMs: 0,
+      averageMs: 0,
+      items: [],
+    });
+  });
+});
+
+describe('SessionAnalyticsComparison', () => {
+  const MIN = 60 * 1000;
+  const HOUR = 60 * MIN;
+  const range = { start: day, end: day + 24 * HOUR - 1 };
+  const previousRange = { start: day - 24 * HOUR, end: day - 1 };
+
+  function focusOn(id: string, startedAt: number, activeMs: number) {
+    return {
+      session: session({
+        id,
+        startedAt,
+        endedAt: startedAt + activeMs,
+        activeElapsedMs: activeMs,
+        pauseElapsedMs: 0,
+        wallElapsedMs: activeMs,
+      }),
+      segment: segment({
+        id: `${id}-segment`,
+        sessionId: id,
+        startedAt,
+        endedAt: startedAt + activeMs,
+        activeElapsedMs: activeMs,
+      }),
+    };
+  }
+
+  function sourceFor(...items: Array<ReturnType<typeof focusOn>>) {
+    return {
+      sessions: items.map((item) => item.session),
+      segments: items.map((item) => item.segment),
+      pauses: [],
+    };
+  }
+
+  it('reports a positive delta and matches the previous window queried directly', () => {
+    const previous = focusOn('previous', day - 15 * HOUR, HOUR);
+    const current = focusOn('current', day + 9 * HOUR, 2 * HOUR);
+    const source = sourceFor(previous, current);
+
+    const result = buildSessionAnalytics(range, source);
+    const direct = buildSessionAnalytics(previousRange, source);
+
+    expect(result.totals.activeMs).toBe(2 * HOUR);
+    expect(result.comparison).toEqual({
+      previousActiveMs: HOUR,
+      deltaMs: HOUR,
+      deltaRatio: 1,
+    });
+    expect(result.comparison.previousActiveMs).toBe(direct.totals.activeMs);
+  });
+
+  it('keeps negative deltas signed and reports zero change as a 0 ratio', () => {
+    const down = buildSessionAnalytics(
+      range,
+      sourceFor(
+        focusOn('previous-down', day - 15 * HOUR, 2 * HOUR),
+        focusOn('current-down', day + 9 * HOUR, HOUR),
+      ),
+    );
+    expect(down.comparison).toEqual({
+      previousActiveMs: 2 * HOUR,
+      deltaMs: -HOUR,
+      deltaRatio: -0.5,
+    });
+
+    const flat = buildSessionAnalytics(
+      range,
+      sourceFor(
+        focusOn('previous-flat', day - 15 * HOUR, HOUR),
+        focusOn('current-flat', day + 9 * HOUR, HOUR),
+      ),
+    );
+    expect(flat.comparison).toEqual({ previousActiveMs: HOUR, deltaMs: 0, deltaRatio: 0 });
+  });
+
+  it('returns a null ratio instead of dividing by an empty previous period', () => {
+    const result = buildSessionAnalytics(
+      range,
+      sourceFor(focusOn('current-only', day + 9 * HOUR, HOUR)),
+    );
+
+    expect(result.comparison).toEqual({
+      previousActiveMs: 0,
+      deltaMs: HOUR,
+      deltaRatio: null,
+    });
+  });
+
+  it('clips a straddling session at the boundary so the previous period never includes it', () => {
+    const straddling = focusOn('straddling', day - 30 * MIN, HOUR);
+    const result = buildSessionAnalytics(range, sourceFor(straddling));
+
+    expect(result.totals.activeMs).toBe(30 * MIN);
+    expect(result.comparison.previousActiveMs).toBe(30 * MIN);
+    expect(result.comparison.deltaMs).toBe(0);
+    expect(result.comparison.deltaRatio).toBe(0);
+  });
+});
+
+describe('SessionAnalyticsHeatmap', () => {
+  const HOUR = 60 * 60 * 1000;
+  const referenceNow = day + 12 * HOUR;
+  const rangeStart = new Date(2026, 6, 13, 0, 0, 0, 0).getTime();
+  const range = { start: rangeStart, end: day + 24 * HOUR - 1 };
+
+  function at(dayOffset: number, hour = 9): number {
+    return new Date(2026, 6, 18 + dayOffset, hour, 0, 0, 0).getTime();
+  }
+
+  function focusHours(id: string, startedAt: number, hours: number): FocusSession {
+    return session({
+      id,
+      startedAt,
+      endedAt: startedAt + hours * HOUR,
+      activeElapsedMs: hours * HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: hours * HOUR,
+    });
+  }
+
+  it('always returns the latest 30 natural days and grades levels by the window maximum', () => {
+    const result = buildSessionAnalytics(
+      range,
+      {
+        sessions: [
+          focusHours('jul13', at(-5), 1),
+          focusHours('jul14', at(-4), 2),
+          focusHours('jul15', at(-3), 3),
+          focusHours('jul16', at(-2), 3.5),
+          focusHours('jul17', at(-1), 4),
+          // 区间外（7/12）有真实专注，也不许漏进热力。
+          focusHours('outside', at(-6), 2),
+        ],
+        segments: [],
+        pauses: [],
+      },
+      referenceNow,
+    );
+
+    expect(result.heatmap).toHaveLength(30);
+    expect(result.heatmap[0].date).toBe('2026-06-19');
+    expect(result.heatmap[29].date).toBe('2026-07-18');
+
+    const byDate = new Map(result.heatmap.map((item) => [item.date, item]));
+    expect(byDate.get('2026-07-12')).toMatchObject({ activeMs: 0, level: 0, inRange: false });
+    expect(byDate.get('2026-07-13')).toMatchObject({
+      activeMs: HOUR,
+      level: 1,
+      inRange: true,
+    });
+    expect(byDate.get('2026-07-14')).toMatchObject({ activeMs: 2 * HOUR, level: 2 });
+    expect(byDate.get('2026-07-15')).toMatchObject({ activeMs: 3 * HOUR, level: 3 });
+    expect(byDate.get('2026-07-16')).toMatchObject({ activeMs: 3.5 * HOUR, level: 4 });
+    expect(byDate.get('2026-07-17')).toMatchObject({ activeMs: 4 * HOUR, level: 4 });
+    expect(byDate.get('2026-07-18')).toMatchObject({ activeMs: 0, level: 0, inRange: true });
+
+    expect(result.heatmap.filter((item) => item.inRange).map((item) => item.date)).toEqual([
+      '2026-07-13',
+      '2026-07-14',
+      '2026-07-15',
+      '2026-07-16',
+      '2026-07-17',
+      '2026-07-18',
+    ]);
+    // 窗口外的 24 天固定归零，不拿范围外账本凑色块。
+    expect(
+      result.heatmap.filter((item) => !item.inRange).every((item) => item.activeMs === 0),
+    ).toBe(true);
+  });
+
+  it('keeps every level at 0 when the window has no focus at all', () => {
+    const result = buildSessionAnalytics(
+      range,
+      { sessions: [], segments: [], pauses: [] },
+      referenceNow,
+    );
+
+    expect(result.heatmap.every((item) => item.level === 0)).toBe(true);
+    expect(result.heatmap.filter((item) => item.inRange)).toHaveLength(6);
+  });
+});
+
+describe('SessionAnalyticsStreak', () => {
+  const HOUR = 60 * 60 * 1000;
+  const referenceNow = day + 12 * HOUR;
+  const range = { start: new Date(2026, 6, 13, 0, 0, 0, 0).getTime(), end: day + 24 * HOUR - 1 };
+
+  function at(dayOffset: number): number {
+    return new Date(2026, 6, 18 + dayOffset, 9, 0, 0, 0).getTime();
+  }
+
+  function focusHours(id: string, dayOffset: number): FocusSession {
+    const startedAt = at(dayOffset);
+    return session({
+      id,
+      startedAt,
+      endedAt: startedAt + HOUR,
+      activeElapsedMs: HOUR,
+      pauseElapsedMs: 0,
+      wallElapsedMs: HOUR,
+    });
+  }
+
+  it('counts consecutive active days backwards from today and stops at the first gap', () => {
+    const result = buildSessionAnalytics(
+      range,
+      {
+        sessions: [
+          focusHours('today', 0),
+          focusHours('yesterday', -1),
+          focusHours('two-days-ago', -2),
+          focusHours('five-days-ago', -5),
+        ],
+        segments: [],
+        pauses: [],
+      },
+      referenceNow,
+    );
+
+    expect(result.streak).toBe(3);
+  });
+
+  it('returns 0 when today has no focus, even if earlier days do', () => {
+    const result = buildSessionAnalytics(
+      range,
+      {
+        sessions: [focusHours('yesterday', -1), focusHours('two-days-ago', -2)],
+        segments: [],
+        pauses: [],
+      },
+      referenceNow,
+    );
+
+    expect(result.streak).toBe(0);
+  });
+
+  it('anchors on the range end when the requested window ends in the past', () => {
+    const pastRange = {
+      start: new Date(2026, 6, 15, 0, 0, 0, 0).getTime(),
+      end: new Date(2026, 6, 17, 23, 59, 59, 999).getTime(),
+    };
+    const result = buildSessionAnalytics(
+      pastRange,
+      {
+        sessions: [
+          focusHours('range-end', -1),
+          focusHours('range-middle', -2),
+          focusHours('range-start', -3),
+          focusHours('today-outside', 0),
+        ],
+        segments: [],
+        pauses: [],
+      },
+      referenceNow,
+    );
+
+    expect(result.streak).toBe(3);
   });
 });
