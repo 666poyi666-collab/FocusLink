@@ -30,7 +30,7 @@
 
 - 手机统计的输入固定为「云端已确认账本 + 本机待同步队列 + 当前显示的活动会话投影」。活动会话使用与桌面相同的 live 时长与逐段任务继承规则，按 sessionId 去重；云端或本机完成记录已存在时，活动投影必须让位，禁止重复计数。PC 的 `sessions:analytics` 只注入 `getConfirmedSnapshot()` 的活动会话。
 - 进入统计页、回到前台、观察到活动实时快照从 running/paused 变为 idle、以及统计页可见期间的低频校对都必须走同一个 `requestLedgerPull` 出口。最后一个触发器只在页面可见且没有 retry 退避时重新排期；后台、账号切换和卸载必须取消定时器。增量 cursor 交换不得因轮询扩成全量下载。
-- 用户清除缓存必须在一个 IndexedDB 事务中清空完成账本、v2 实体状态、bootstrap/cursor 与实时/任务读取快照，并把 bootstrap 置为 `uninitialized`、cursor 置 null，使下一次同步从当前 epoch 起点全量拉取。未上传 outbox、本机离线专注草稿、本机任务 intent、未解决冲突和操作历史不得删除；清缓存不是退出设备同步。
+- 用户清除缓存必须在一个 IndexedDB 事务中清空完成账本、v2 实体状态、bootstrap/cursor 与实时/任务读取快照，并把 bootstrap 置为 `uninitialized`、cursor 置 null，使下一次同步从当前 epoch 起点全量拉取；清缓存后的强制重建不适用前台/freshness 去重窗口。未上传 outbox、本机离线专注草稿、本机任务 intent、未解决冲突和操作历史不得删除；清缓存不是退出设备同步。
 - 缓存新鲜度以 `lastSyncAt`、本机待同步数和最近一次真实 transport 结果分别呈现。旧缓存不能标为“已同步”，清空后必须显示正在重建/尚未同步，不得用“已恢复默认”掩盖空账本。
 
 ## v1.6.2 本地任务与实时控制响应合同

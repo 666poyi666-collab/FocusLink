@@ -3472,6 +3472,10 @@ export function MobileApp() {
       setLedgerNotice('本机缓存已清除；云端与桌面端数据未受影响');
       setCommandNotice('本机缓存已清除，正在重新确认云端状态');
       setConnectionEpoch((value) => value + 1);
+      // The reset emptied the cursor and projections; the ordinary foreground
+      // freshness window must not turn that forced rebuild into a no-op when
+      // the user clears cache shortly after a successful pull.
+      void requestLedgerPull('reset');
     } catch (error) {
       setCommandNotice(`清理失败：${errorMessage(error)}`);
     }

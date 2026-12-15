@@ -18,9 +18,10 @@
  * Rules, deliberately narrow:
  * - A different connection always pulls; switching accounts must never be
  *   served from another account's freshness window.
- * - `manual` and `retry` are never dropped. A user refresh and the backoff
- *   timer are explicit, and an in-flight pull for the same connection is joined
- *   by the coalescer rather than duplicated.
+ * - `manual`, `retry` and `reset` are never dropped. A user refresh, the
+ *   backoff timer and the post-clear forced rebuild are explicit, and an
+ *   in-flight pull for the same connection is joined by the coalescer rather
+ *   than duplicated.
  * - `foreground` is skipped while a pull is in flight, and skipped when the
  *   previous pull for the same connection started less than
  *   `MOBILE_LEDGER_PULL_FRESH_MS` ago. A resume storm is the noisy case here.
@@ -33,7 +34,8 @@
  * request is lost. Only the resume-shaped `fresh` skip discards a trigger.
  */
 
-export type MobileLedgerPullReason = 'manual' | 'retry' | 'foreground' | 'command' | 'stats';
+export type MobileLedgerPullReason =
+  'manual' | 'retry' | 'foreground' | 'command' | 'stats' | 'reset';
 
 export interface MobileLedgerPullTrace {
   connectionKey: string;
@@ -66,7 +68,7 @@ export function decideMobileLedgerPull(
   if (!trace || trace.connectionKey !== connectionKey) {
     return { start: true, skipReason: null };
   }
-  if (reason === 'manual' || reason === 'retry') {
+  if (reason === 'manual' || reason === 'retry' || reason === 'reset') {
     return { start: true, skipReason: null };
   }
   if (trace.finishedAt === null) {

@@ -66,7 +66,7 @@ describe('mobile ledger pull de-duplication', () => {
   });
 
   it('never drops an explicit manual refresh or the retry timer', () => {
-    for (const reason of ['manual', 'retry'] as const) {
+    for (const reason of ['manual', 'retry', 'reset'] as const) {
       expect(
         decideMobileLedgerPull({
           reason,
@@ -163,6 +163,7 @@ describe('mobile ledger pull wiring', () => {
     expect(app.match(/requestLedgerPull\('manual'\)/g)).toHaveLength(2);
     expect(app.match(/requestLedgerPull\('command'\)/g)).toHaveLength(3);
     expect(app.match(/requestLedgerPull\('stats'\)/g)).toHaveLength(2);
+    expect(app.match(/requestLedgerPull\('reset'\)/g)).toHaveLength(1);
     // The only direct call left is the replay of a trigger that arrived while a
     // pull was already running; every other entry point is gated.
     expect(app.match(/void pullLedger\(/g)).toHaveLength(1);
