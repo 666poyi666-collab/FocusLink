@@ -11,7 +11,7 @@ PC 交互显示先于云端确认并保留权威回执；移动统计纳入进�
 | 序号 | 事实 | 证据位置 | 证据类型 |
 | --- | --- | --- | --- |
 | ① | 开始、暂停、继续、结束由 `*FromUi` 先发布 `pendingAction` 显示快照，交互命令串行发送；ACK 收敛，拒绝/超时回滚，结束导入期间保持 finished；4 项定向用例与 3 项接线用例通过 | `tests/desktopOptimisticFocus.test.ts`、`tests/timerOptimisticWiring.test.ts`、`shared/focus/timerPrediction.ts:26` | 实测 |
-| ② | 移动统计投影活动会话并按 sessionId 去重，PC 统计改读确认快照；4 项定向用例通过 | `tests/mobileActiveStats.test.ts`、`src/mobile/activeLedgerProjection.ts:17` | 实测 |
+| ② | 移动统计投影活动会话并按 sessionId 去重，PC 统计改读确认快照；3 项定向用例通过 | `tests/mobileActiveStats.test.ts`、`src/mobile/activeLedgerProjection.ts:17` | 实测 |
 | ③ | 进入统计页、回前台、远端 running/paused → idle 和页面可见低频校对都经统一拉取出口；清缓存后的 `reset` 触发绕过后台 freshness 去重，policy 与接线用例通过 | `src/mobile/ledgerPullPolicy.ts`、`src/mobile/MobileApp.tsx:2481` | 实测 |
 | ④ | 清缓存同事务清 bundles、v2 实体、bootstrap/cursor 与实时/任务读取快照，保留 outbox 并立即重拉；fake-indexeddb 用例通过 | `tests/mobileCacheReset.test.ts`、`src/mobile/v2Cache.ts:825` | 实测 |
 | ⑤ | Node 22.22.2 下 `format:check`、`typecheck`、`lint`（0 错误、2 项历史警告）、全量 Vitest 207 文件 / 1,886 用例通过；官方源 `npm audit --omit=dev` 0 漏洞 | 本轮命令输出 | 实测 |
