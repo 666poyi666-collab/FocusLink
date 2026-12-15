@@ -12,18 +12,19 @@ PC 交互显示先于云端确认并保留权威回执；移动统计纳入进�
 | --- | --- | --- | --- |
 | ① | 开始、暂停、继续、结束由 `*FromUi` 先发布 `pendingAction` 显示快照，交互命令串行发送；ACK 收敛，拒绝/超时回滚，结束导入期间保持 finished；4 项定向用例与 3 项接线用例通过 | `tests/desktopOptimisticFocus.test.ts`、`tests/timerOptimisticWiring.test.ts`、`shared/focus/timerPrediction.ts:26` | 实测 |
 | ② | 移动统计投影活动会话并按 sessionId 去重，PC 统计改读确认快照；4 项定向用例通过 | `tests/mobileActiveStats.test.ts`、`src/mobile/activeLedgerProjection.ts:17` | 实测 |
-| ③ | 进入统计页、回前台、远端 running/paused → idle 和页面可见低频校对都经统一拉取出口；policy 与接线用例通过 | `src/mobile/ledgerPullPolicy.ts`、`src/mobile/MobileApp.tsx:2481` | 实测 |
-| ④ | 清缓存同事务清 bundles、v2 实体、bootstrap/cursor 与实时/任务读取快照，保留 outbox；fake-indexeddb 用例通过 | `tests/mobileCacheReset.test.ts`、`src/mobile/v2Cache.ts:825` | 实测 |
+| ③ | 进入统计页、回前台、远端 running/paused → idle 和页面可见低频校对都经统一拉取出口；清缓存后的 `reset` 触发绕过后台 freshness 去重，policy 与接线用例通过 | `src/mobile/ledgerPullPolicy.ts`、`src/mobile/MobileApp.tsx:2481` | 实测 |
+| ④ | 清缓存同事务清 bundles、v2 实体、bootstrap/cursor 与实时/任务读取快照，保留 outbox 并立即重拉；fake-indexeddb 用例通过 | `tests/mobileCacheReset.test.ts`、`src/mobile/v2Cache.ts:825` | 实测 |
 | ⑤ | Node 22.22.2 下 `format:check`、`typecheck`、`lint`（0 错误、2 项历史警告）、全量 Vitest 207 文件 / 1,886 用例通过；官方源 `npm audit --omit=dev` 0 漏洞 | 本轮命令输出 | 实测 |
-| ⑥ | 干净提交 `31fd480` 完成 `npm run dist`，`verify:packaged` 便携版 PASS（version=1.13.1 commit=31fd480）；性能预算 PASS，实时断线兜底 smoke 通过 | `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt` | 实测 |
-| ⑦ | Windows 从 1.13.0 静默覆盖退出 0，卸载登记 `DisplayVersion=1.13.1`，安装 EXE `FileVersion=1.13.1`；`smoke:window-visible:launch` 回读主窗口可见并回收实例 | 本轮命令输出、`release-v1131/RELEASE_NOTES.md` | 实测 |
-| ⑧ | Android `testDebugUnitTest` 41 项全过、`lintDebug` 与 `assembleRelease` 成功；小米 22041216C 覆盖安装干净 APK，回读 `1.13.1 / 1406`，firstInstallTime 保留，启动 Status ok | `release-v1131/RELEASE_NOTES.md`、`.tmp/android-apk-backups/FocusLink-1.13.1-1406-release.apk` | 实测 |
+| ⑥ | 干净提交 `522fcf8` 完成 `npm run dist`，`verify:packaged` 便携版 PASS（version=1.13.1 commit=522fcf8）；性能预算 PASS，实时断线兜底 smoke 通过 | `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt` | 实测 |
+| ⑦ | Windows 从 1.13.0 静默覆盖退出 0，最终覆盖安装目录 `app.asar` 与新构建哈希一致；卸载登记 `DisplayVersion=1.13.1`，安装 EXE `FileVersion=1.13.1`；`smoke:window-visible:launch` 回读主窗口可见并回收实例 | 本轮命令输出、`release-v1131/RELEASE_NOTES.md` | 实测 |
+| ⑧ | Android `testDebugUnitTest` 41 项全过、`lintDebug` 与 `assembleRelease` 成功；小米 22041216C 覆盖安装最终 APK，回读 `1.13.1 / 1406`，firstInstallTime 保留，启动 Status ok | `release-v1131/RELEASE_NOTES.md`、`.tmp/android-apk-backups/FocusLink-1.13.1-1406-release.apk` | 实测 |
 
 **问题**
 
 - P1 首次完整测试运行时 `timerLiveOfflineFallback.test.ts` 的 1ms 边界断言偶发失败；定向复跑与后续全量均通过，本轮未改核心计时语义 — 保留为后续计时抖动用例风险 — ⑤
 - P2 华为 DBY-W09 未安装；按仓库 2026-10-29 范围仅要求 Windows 与小米，未恢复华为门禁 — ⑧
 - P2 手机与 PC 的真实双机统计联调未执行；本轮只用共享内核、IndexedDB 与安装后启动验证 — ①②③
+- P2 旧 `smoke:ui` / `smoke:mini` 仍断言已不存在的任务页文案与 v1.12 前的 8.5/9.5px 字号，运行即失败；本轮未改这些历史断言，也未将其计为通过 — ⑤
 
 **改动**
 
@@ -32,7 +33,7 @@ PC 交互显示先于云端确认并保留权威回执；移动统计纳入进�
 - `src/mobile/v2Cache.ts`：清缓存改为事务内重建读取投影并强制全量重拉，保留待上传与本地工作。
 - 新增 `tests/desktopOptimisticFocus.test.ts`、`tests/mobileActiveStats.test.ts`、`tests/mobileCacheReset.test.ts`、`tests/timerOptimisticWiring.test.ts`，同步更新 `tests/mobileLedgerPullPolicy.test.ts` 与 `tests/mobileDashboardRedesign.test.ts`。
 - 版本 1.13.1 / versionCode 1406；`CHANGELOG.md`、`README.md`、两份设计规范、`USER_REQUIREMENTS.md`、`SYNC_TROUBLESHOOTING.md` 同步。
-- `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt`：安装版 SHA256 `5A736507…AA7E1A`、便携版 `5119C34B…8A43E`；未创建 tag 或公开 Release。
+- `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt`：安装版 SHA256 `0368C398…1738A`、便携版 `DC05CF3B…F3A506`，APK `0C56C4FB…DCA3C0`；未创建 tag 或公开 Release。
 
 ## 2026-12-14 · FL-REQ-20261214-PC · v1.13.0
 
