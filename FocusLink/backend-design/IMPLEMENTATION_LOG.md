@@ -4,7 +4,7 @@
 
 **结论**
 
-PC 交互显示先于云端确认并保留权威回执；移动统计纳入进行中会话、自动拉取完成账本；清缓存改为事务重建读取投影并保留未上传工作。状态：进行中（待干净提交重建与发布记录收口）。
+PC 交互显示先于云端确认并保留权威回执；移动统计纳入进行中会话、自动拉取完成账本；清缓存改为事务重建读取投影并保留未上传工作。Windows 与小米已安装同版 1.13.1。状态：已完成（华为与真实双机统计联调按本轮范围未执行）。
 
 **事实**
 
@@ -15,15 +15,15 @@ PC 交互显示先于云端确认并保留权威回执；移动统计纳入进�
 | ③ | 进入统计页、回前台、远端 running/paused → idle 和页面可见低频校对都经统一拉取出口；policy 与接线用例通过 | `src/mobile/ledgerPullPolicy.ts`、`src/mobile/MobileApp.tsx:2481` | 实测 |
 | ④ | 清缓存同事务清 bundles、v2 实体、bootstrap/cursor 与实时/任务读取快照，保留 outbox；fake-indexeddb 用例通过 | `tests/mobileCacheReset.test.ts`、`src/mobile/v2Cache.ts:825` | 实测 |
 | ⑤ | Node 22.22.2 下 `format:check`、`typecheck`、`lint`（0 错误、2 项历史警告）、全量 Vitest 207 文件 / 1,886 用例通过；官方源 `npm audit --omit=dev` 0 漏洞 | 本轮命令输出 | 实测 |
-| ⑥ | `npm run build` 与 `npm run dist` 成功，产出 `release-v1131` 两个安装包；`verify:packaged` 便携版 PASS | 本轮命令输出 | 实测 |
-| ⑦ | Windows 静默覆盖退出 0，卸载登记 `DisplayVersion=1.13.1`，安装 EXE `FileVersion=1.13.1`；`smoke:window-visible:launch` 回读主窗口可见并回收实例 | 本轮命令输出 | 实测 |
-| ⑧ | Android `testDebugUnitTest` 41 项全过、`lintDebug` 与 `assembleRelease` 成功；小米 22041216C 覆盖安装成功并回读 `1.13.1 / 1406`，应用启动 Status ok | 本轮命令输出、`release-v1131/RELEASE_NOTES.md` | 实测 |
+| ⑥ | 干净提交 `31fd480` 完成 `npm run dist`，`verify:packaged` 便携版 PASS（version=1.13.1 commit=31fd480）；性能预算 PASS，实时断线兜底 smoke 通过 | `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt` | 实测 |
+| ⑦ | Windows 从 1.13.0 静默覆盖退出 0，卸载登记 `DisplayVersion=1.13.1`，安装 EXE `FileVersion=1.13.1`；`smoke:window-visible:launch` 回读主窗口可见并回收实例 | 本轮命令输出、`release-v1131/RELEASE_NOTES.md` | 实测 |
+| ⑧ | Android `testDebugUnitTest` 41 项全过、`lintDebug` 与 `assembleRelease` 成功；小米 22041216C 覆盖安装干净 APK，回读 `1.13.1 / 1406`，firstInstallTime 保留，启动 Status ok | `release-v1131/RELEASE_NOTES.md`、`.tmp/android-apk-backups/FocusLink-1.13.1-1406-release.apk` | 实测 |
 
 **问题**
 
 - P1 首次完整测试运行时 `timerLiveOfflineFallback.test.ts` 的 1ms 边界断言偶发失败；定向复跑与后续全量均通过，本轮未改核心计时语义 — 保留为后续计时抖动用例风险 — ⑤
 - P2 华为 DBY-W09 未安装；按仓库 2026-10-29 范围仅要求 Windows 与小米，未恢复华为门禁 — ⑧
-- P2 2026-12-15 早前构建为 dirty 身份；将在干净源码提交后重建并回填哈希 — ⑥⑦
+- P2 手机与 PC 的真实双机统计联调未执行；本轮只用共享内核、IndexedDB 与安装后启动验证 — ①②③
 
 **改动**
 
@@ -32,6 +32,7 @@ PC 交互显示先于云端确认并保留权威回执；移动统计纳入进�
 - `src/mobile/v2Cache.ts`：清缓存改为事务内重建读取投影并强制全量重拉，保留待上传与本地工作。
 - 新增 `tests/desktopOptimisticFocus.test.ts`、`tests/mobileActiveStats.test.ts`、`tests/mobileCacheReset.test.ts`、`tests/timerOptimisticWiring.test.ts`，同步更新 `tests/mobileLedgerPullPolicy.test.ts` 与 `tests/mobileDashboardRedesign.test.ts`。
 - 版本 1.13.1 / versionCode 1406；`CHANGELOG.md`、`README.md`、两份设计规范、`USER_REQUIREMENTS.md`、`SYNC_TROUBLESHOOTING.md` 同步。
+- `release-v1131/RELEASE_NOTES.md`、`release-v1131/SHA256SUMS.txt`：安装版 SHA256 `5A736507…AA7E1A`、便携版 `5119C34B…8A43E`；未创建 tag 或公开 Release。
 
 ## 2026-12-14 · FL-REQ-20261214-PC · v1.13.0
 
