@@ -1,12 +1,20 @@
 # FocusLink 后端与共享契约规范
 
-> 状态：v1.x 后端单一真相。当前源码基线 v1.13.0，涵盖单片段删除、账本修正与单日列表筛选。
+> 状态：v1.x 后端单一真相。当前源码基线 v1.13.1，涵盖 PC 即时反馈、移动统计对齐与缓存自愈重建。
 >
 > 边界：Electron 主进程持有计时、持久化、外部服务和窗口事实；renderer 只能通过 preload API 请求能力。
 
 ## Windows 实时限流与升级
 
 实时命令返回 429 时，仅在连接、会话与 revision 未变时允许沿用断线接管。空闲开始要求两侧均空闲，活动会话沿用同一 id。409 与业务拒绝不触发接管。安装器仅在旧卸载器返回 2、路径相同且主程序与 app.asar 均已移除时恢复。安装末尾缺文件或 DisplayVersion 不符返回 3。
+
+## 交互反馈与权威确认（v1.13.1）
+
+- 桌面、托盘、快捷键和小窗的用户命令入口使用 `*FromUi`：先把意图发布为带 `pendingAction` 的**显示快照**，不写 SQLite、不声明同步成功；命令仍按既有 commandId / sessionId / expectedRevision 规则串行发送，ACK 后以权威快照收敛。
+- 同一时间只允许一条 live 命令在途。用户连续操作在控制器内按顺序排队，不并发发送；自动化与 MCP 的 `toggle/pause/resume/stop` 仍等待权威 ACK，用户操作未决时拒绝新自动化命令。业务拒绝、revision 冲突和超时回滚到最后确认快照并报错；仅既有可接管 transport 失败允许落到本机账本。
+- 长轮询或重复 ACK 在用户命令未决时可更新确认基线，但不得覆盖预测界面。预测状态与 `ledgerImportPending` 均不得触发结束后的自动同步、滴答 / 番茄写入或小窗自动隐藏。
+- 结束 ACK 后若完成账本尚未导入，保留已完成画面并标 `ledgerImportPending`，允许用户继续操作；导入完成后才发布已收口 finished。会话列表、详情与统计只读 `getConfirmedSnapshot()`，不把预测会话写成历史事实。
+- `timer:command-pending` 只表示操作未决，不是计时事实；界面不因网络往返禁用控制按钮，失败必须可见回滚。
 
 ## 移动端本机可用性合同（2026-10-27，待实装）
 
@@ -18,12 +26,19 @@
 - 条件读取只有在服务端明确返回可读 ETag 或已验证的 unchanged marker 时才继续发送 validator。全量响应没有可读 ETag 时使用普通 GET；相同 revision/正文可用于客户端降频。旧 validator 出现 transport/CORS 失败时只降级一次普通只读 GET，401/403 和其他 HTTP 权威结果不得被降级或备用域掩盖。
 - HTML 视觉实验与真实客户端隔离；其中的任务、统计与系统岛均为设计夹具，不能进入生产空态、authority 或设备能力声明。
 
+### 移动统计与缓存自愈（v1.13.1）
+
+- 手机统计的输入固定为「云端已确认账本 + 本机待同步队列 + 当前显示的活动会话投影」。活动会话使用与桌面相同的 live 时长与逐段任务继承规则，按 sessionId 去重；云端或本机完成记录已存在时，活动投影必须让位，禁止重复计数。PC 的 `sessions:analytics` 只注入 `getConfirmedSnapshot()` 的活动会话。
+- 进入统计页、回到前台、观察到活动实时快照从 running/paused 变为 idle、以及统计页可见期间的低频校对都必须走同一个 `requestLedgerPull` 出口。最后一个触发器只在页面可见且没有 retry 退避时重新排期；后台、账号切换和卸载必须取消定时器。增量 cursor 交换不得因轮询扩成全量下载。
+- 用户清除缓存必须在一个 IndexedDB 事务中清空完成账本、v2 实体状态、bootstrap/cursor 与实时/任务读取快照，并把 bootstrap 置为 `uninitialized`、cursor 置 null，使下一次同步从当前 epoch 起点全量拉取。未上传 outbox、本机离线专注草稿、本机任务 intent、未解决冲突和操作历史不得删除；清缓存不是退出设备同步。
+- 缓存新鲜度以 `lastSyncAt`、本机待同步数和最近一次真实 transport 结果分别呈现。旧缓存不能标为“已同步”，清空后必须显示正在重建/尚未同步，不得用“已恢复默认”掩盖空账本。
+
 ## v1.6.2 本地任务与实时控制响应合同
 
 - `tasks:refresh({localOnly:true})` 只读本地任务与清单，不访问云端、不探测 CLI、不发布快照。renderer 共享已加载状态（含空集合）、本地读请求和 30 秒后台刷新窗口；新本地读取/`tasks:changed` 使旧刷新结果失效，后台失败不会清空本地数据。
 - 本地任务 mutation 在 SQLite 保存后调用 `queueLocalTaskWorkspace()`：`publishDeviceTaskSnapshot()` 先同步写入既有 durable pending，再在后台发送；IPC 返回不等待网络。`tasks:changed` 广播最新本地工作区给所有 renderer。外部任务完成仍等待原 Provider；清单删除仍按原有确认/回滚路径执行。
 - `timer:command-pending` 为快捷键的暂态反馈，不是计时事实。日志只有在异步 handler 完成后才写 `trigger handled`；拒绝时记录失败并推送错误提示。
-- 实时命令以 generation/session/action/task/segment 识别在途请求；同一意图共用 Promise，不同意图明确拒绝而不是叠发同 revision。普通请求预算 4 秒，long-poll 保留 `LIVE_FOCUS_MAX_WAIT_MS + 5 秒`，重试复用同 commandId 和截止信号。
+- 实时命令以 generation/session/action/task/segment 识别在途请求；用户交互意图串行排队后仍一次只发一条，自动化与 MCP 的不同意图明确拒绝而不是叠发同 revision。普通请求预算 4 秒，long-poll 保留 `LIVE_FOCUS_MAX_WAIT_MS + 5 秒`，重试复用同 commandId 和截止信号。
 - finish/abort 的 authority ACK 先发布真实 idle/`ledgerImportPending`；账本导入异步执行。导入和 finished 收束必须校验连接、generation、revision 与当前状态，不能覆盖新的活动会话。网络中断不把已确认的远端活动会话偷偷转换为本机计时。
 
 ## 本地自动化接口（2026-11-02 方案，v1.9.3 已实装）
@@ -658,4 +673,3 @@ v1.3.21：已激活与初次建立的 Sync v2 checkpoint 都先无 mutation 拉�
 
 删除确认从原生对话框改为应用内弹窗后语义不变：确认才调用一次 `tasks.remove` / `tasks.deleteProject` / `deviceSync.revokeDevice`，取消不发任何写请求；删除清单仍由主进程把关联任务移到收件箱。renderer 不新增 IPC 通道，也不改变失败重试与 toast 反馈。原生对话框禁令由 `tests/rendererNativeDialogGuard.test.ts` 固化，避免「删除即假死」这类只在打包环境出现的缺陷回归。
 这是 renderer 表示层缓存：不落盘、不新增 IPC、不改变 `tasks.refresh` 的调用时机与返回结构，也不参与设备同步；后台刷新成功后照常覆盖快照，失败时保留快照并结束骨架态。自动选中任务从「refresh 以 selectedTaskId 为依赖」改为函数式更新，避免每次选择都重新拉取整棵任务树。展示层只新增清单标签与到期标签样式，任务、清单、日期写入口径与 v1.5.1 一致。
-

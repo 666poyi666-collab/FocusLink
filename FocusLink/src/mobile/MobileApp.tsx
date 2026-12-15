@@ -8,6 +8,7 @@ import { AppNavigation, type MobileView } from './AppNavigation';
 import { MobileLiveActivityBar, MobileSessionChip } from './MobileShellStatus';
 import { isMobileForegroundActive } from './backgroundPolicy';
 import { resolveMobileDisplaySnapshot } from './localFocusPresentation';
+import { activeLiveFocusBundle } from './activeLedgerProjection';
 import {
   completeLocalTaskCreate,
   editLocalTaskCreate,
@@ -46,7 +47,6 @@ import { defaultTaskProjectColor, isFocusLinkInboxProject } from '@shared/taskPr
 import {
   clearCachedLiveFocusSnapshot,
   clearCachedTaskSnapshot,
-  clearMobileCache,
   createOfflineFocusRuntime,
   readCachedLiveFocusSnapshot,
   readCachedTaskSnapshot,
@@ -194,6 +194,7 @@ import {
   readMobileV2OperationHistory,
   readMobileV2RetryState,
   readMobileV2Status,
+  resetMobileV2ReadCache,
   supersedeMobileV2PendingMutations,
 } from './v2Cache';
 import {
@@ -207,6 +208,7 @@ import {
 import { decideMobileV2Retry, describeMobileV2RetryWait } from './v2RetryPolicy';
 import {
   decideMobileLedgerPull,
+  shouldPullLedgerAfterLiveSnapshot,
   shouldDrainNativeCommands,
   type MobileLedgerPullReason,
   type MobileLedgerPullTrace,
@@ -569,6 +571,17 @@ export function MobileApp() {
   const authorityModeRef = useRef<MobileAuthorityMode>('cloud-live');
   const liveConnectionRef = useRef(liveConnection);
   const pendingCommandRef = useRef<MobileFocusCommand | null>(null);
+  // The stats page must see the same in-progress session the desktop injects
+  // into sessions.analytics; otherwise "today" diverges for the whole session.
+  const activeFocus = useMemo(() => {
+    const displayed = resolveMobileDisplaySnapshot(offlineRuntime, liveSnapshot, deviceId);
+    const bundle = activeLiveFocusBundle(displayed);
+    if (!bundle) return null;
+    return {
+      bundle,
+      origin: offlineRuntime ? ('local' as const) : ('cloud' as const),
+    };
+  }, [deviceId, liveSnapshot, offlineRuntime]);
   const ledgerRequest = useRef<AbortController | null>(null);
   const ledgerGeneration = useRef(0);
   const liveRequest = useRef<AbortController | null>(null);
@@ -594,6 +607,9 @@ export function MobileApp() {
   const nativeConnectionLeaseRef = useRef<string | null>(null);
   const lastResumeRefreshAt = useRef(0);
   const mobileAppActive = useRef(true);
+  const previousLiveStateRef = useRef<LiveFocusSnapshotLike['state'] | null>(null);
+  const ledgerRetryAtRef = useRef<number | null>(null);
+  const pullStateRef = useRef<PullState>('idle');
   const connectionKeyRef = useRef(mobileAccountConnectionKey(initialPreferences));
   const [accountLifecycle] = useState(createMobileAccountLifecycle);
   const [startupRestore] = useState(() => createMobileStartupRestoreCoordinator(accountLifecycle));
@@ -2441,6 +2457,70 @@ export function MobileApp() {
   // suspended, during an account transition, or once the connection changed
   // underneath it; nothing here is durable state.
   useEffect(() => {
+    ledgerRetryAtRef.current = ledgerRetryAt;
+  }, [ledgerRetryAt]);
+
+  useEffect(() => {
+    pullStateRef.current = pullState;
+  }, [pullState]);
+
+  // The phone's stats page is a view of the same account ledger as the desktop.
+  // Pull once when it becomes visible/active and keep a low-frequency incremental
+  // reconciliation while it stays on screen. The retry backoff owns failures.
+  useEffect(() => {
+    if (activeView !== 'history' || !cacheReady || !foregroundActive || !online) return undefined;
+    if (!preferences.endpoint || !preferences.token) return undefined;
+    let cancelled = false;
+    let timer: number | null = null;
+    const schedule = (delay: number) => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelled || !mobileAppActive.current || document.visibilityState !== 'visible') return;
+        if (ledgerRetryAtRef.current !== null || pullStateRef.current === 'error') return;
+        void requestLedgerPull('stats').finally(() => {
+          if (cancelled) return;
+          if (ledgerRetryAtRef.current !== null || pullStateRef.current === 'error') return;
+          schedule(15_000);
+        });
+      }, delay);
+    };
+    void requestLedgerPull('stats').finally(() => {
+      if (cancelled) return;
+      if (ledgerRetryAtRef.current !== null || pullStateRef.current === 'error') return;
+      schedule(15_000);
+    });
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [
+    activeView,
+    cacheReady,
+    foregroundActive,
+    online,
+    preferences.endpoint,
+    preferences.token,
+    requestLedgerPull,
+  ]);
+
+  // A PC/other-device finish arrives as a live long-poll transition to idle.
+  // Pull the completed ledger in the same turn so the stats page stops showing
+  // the session only as "in progress" (or missing it entirely).
+  useEffect(() => {
+    const previous = previousLiveStateRef.current;
+    previousLiveStateRef.current = liveSnapshot?.state ?? null;
+    if (previous === null || !cacheReady || !online) return;
+    if (shouldPullLedgerAfterLiveSnapshot(previous, liveSnapshot?.state ?? null)) {
+      void requestLedgerPull('command');
+    }
+  }, [cacheReady, liveSnapshot, online, requestLedgerPull]);
+
+  // A retryable ledger failure schedules exactly one follow-up pull on the
+  // backoff its outbox rows already carry. The timer is dropped while the app is
+  // suspended, during an account transition, or once the connection changed
+  // underneath it; nothing here is durable state.
+  useEffect(() => {
     if (ledgerRetryAt === null) return undefined;
     const delay = Math.max(1_000, ledgerRetryAt - Date.now());
     const timer = window.setTimeout(() => {
@@ -3378,7 +3458,7 @@ export function MobileApp() {
     ledgerRequest.current?.abort();
     liveRequest.current?.abort();
     try {
-      await enqueueMutation(cacheMutationQueue, clearMobileCache);
+      await enqueueMutation(cacheMutationQueue, resetMobileV2ReadCache);
       cacheRef.current = EMPTY_CACHE;
       liveSnapshotRef.current = null;
       setCache(EMPTY_CACHE);
@@ -3580,6 +3660,7 @@ export function MobileApp() {
               {mountedViews.has('history') && (
                 <DashboardView
                   records={cache.bundles}
+                  activeFocus={activeFocus}
                   ready={cacheReady}
                   configured={configured}
                   lastSyncAt={cache.lastSyncAt}

@@ -102,7 +102,7 @@ export function createTray(
         label: toggleLabel,
         click: () =>
           void timer
-            .toggle()
+            .toggleFromUi()
             .catch((error) => logger.warn('tray', 'toggle failed', { error: String(error) })),
       },
       {
@@ -110,7 +110,7 @@ export function createTray(
         enabled: state === 'running' || state === 'paused',
         click: () =>
           void timer
-            .stop()
+            .stopFromUi()
             .catch((error) => logger.warn('tray', 'stop failed', { error: String(error) })),
       },
       { type: 'separator' },

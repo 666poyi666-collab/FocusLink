@@ -35,6 +35,8 @@ export interface MobileDashboardRecord extends MobileDashboardBundleRecord {
   changeSeq: number;
   origin: MobileDashboardRecordOrigin;
   syncState: MobileDashboardSyncState;
+  /** True for the in-progress session projected as a display-only ledger record. */
+  active?: boolean;
   cacheKey: string;
 }
 
@@ -173,6 +175,11 @@ export function mobileDashboardWeekRange(now = Date.now()): { start: number; end
 export function mergeMobileDashboardRecords(
   cloud: readonly CachedBundle[],
   local: readonly PendingDeviceSyncBundle[],
+  active?: {
+    entityId: string;
+    bundle: DeviceSyncSessionBundle;
+    origin?: MobileDashboardRecordOrigin;
+  } | null,
 ): MobileDashboardRecord[] {
   const merged = new Map<string, MobileDashboardRecord>();
   for (const record of cloud) {
@@ -200,6 +207,19 @@ export function mergeMobileDashboardRecords(
       cacheKey: `local:${record.entityId}`,
     });
   }
+  if (active && !merged.has(active.entityId)) {
+    merged.set(active.entityId, {
+      entityId: active.entityId,
+      bundle: active.bundle,
+      sourceDeviceId: null,
+      revision: 0,
+      changeSeq: 0,
+      origin: active.origin ?? 'cloud',
+      syncState: 'synced',
+      active: true,
+      cacheKey: `active:${active.entityId}`,
+    });
+  }
   return Array.from(merged.values());
 }
 
@@ -217,6 +237,7 @@ export function summarizeMobileDashboardRecords(
     rejected: 0,
   };
   for (const record of records) {
+    if (record.active) continue;
     if (record.syncState === 'synced') {
       summary.cloud += 1;
       continue;
@@ -245,6 +266,7 @@ export function summarizeMobileDashboardRecords(
 
 /** 单条记录的唯一状态文案；云同步状态词只在这里出现，避免页面各处口径漂移。 */
 export function mobileDashboardRecordSyncLabel(record: MobileDashboardRecord): string {
+  if (record.active) return '进行中';
   switch (record.syncState) {
     case 'synced':
       return '已同步';
@@ -264,6 +286,7 @@ export function mobileDashboardRecordSyncLabel(record: MobileDashboardRecord): s
 
 /** 供徽标 data 属性使用的稳定短状态，测试与 CSS 都以它为准。 */
 export function mobileDashboardRecordSyncTone(record: MobileDashboardRecord): string {
+  if (record.active) return 'active';
   return record.syncState;
 }
 

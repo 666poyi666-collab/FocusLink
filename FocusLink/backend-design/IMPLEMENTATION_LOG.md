@@ -1,5 +1,38 @@
 # FocusLink 实施日志
 
+## 2026-12-15 · FL-REQ-20261215-PC-MOBILE-STATS · v1.13.1
+
+**结论**
+
+PC 交互显示先于云端确认并保留权威回执；移动统计纳入进行中会话、自动拉取完成账本；清缓存改为事务重建读取投影并保留未上传工作。状态：进行中（待干净提交重建与发布记录收口）。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 开始、暂停、继续、结束由 `*FromUi` 先发布 `pendingAction` 显示快照，交互命令串行发送；ACK 收敛，拒绝/超时回滚，结束导入期间保持 finished；4 项定向用例与 3 项接线用例通过 | `tests/desktopOptimisticFocus.test.ts`、`tests/timerOptimisticWiring.test.ts`、`shared/focus/timerPrediction.ts:26` | 实测 |
+| ② | 移动统计投影活动会话并按 sessionId 去重，PC 统计改读确认快照；4 项定向用例通过 | `tests/mobileActiveStats.test.ts`、`src/mobile/activeLedgerProjection.ts:17` | 实测 |
+| ③ | 进入统计页、回前台、远端 running/paused → idle 和页面可见低频校对都经统一拉取出口；policy 与接线用例通过 | `src/mobile/ledgerPullPolicy.ts`、`src/mobile/MobileApp.tsx:2481` | 实测 |
+| ④ | 清缓存同事务清 bundles、v2 实体、bootstrap/cursor 与实时/任务读取快照，保留 outbox；fake-indexeddb 用例通过 | `tests/mobileCacheReset.test.ts`、`src/mobile/v2Cache.ts:825` | 实测 |
+| ⑤ | Node 22.22.2 下 `format:check`、`typecheck`、`lint`（0 错误、2 项历史警告）、全量 Vitest 207 文件 / 1,886 用例通过；官方源 `npm audit --omit=dev` 0 漏洞 | 本轮命令输出 | 实测 |
+| ⑥ | `npm run build` 与 `npm run dist` 成功，产出 `release-v1131` 两个安装包；`verify:packaged` 便携版 PASS | 本轮命令输出 | 实测 |
+| ⑦ | Windows 静默覆盖退出 0，卸载登记 `DisplayVersion=1.13.1`，安装 EXE `FileVersion=1.13.1`；`smoke:window-visible:launch` 回读主窗口可见并回收实例 | 本轮命令输出 | 实测 |
+| ⑧ | Android `testDebugUnitTest` 41 项全过、`lintDebug` 与 `assembleRelease` 成功；小米 22041216C 覆盖安装成功并回读 `1.13.1 / 1406`，应用启动 Status ok | 本轮命令输出、`release-v1131/RELEASE_NOTES.md` | 实测 |
+
+**问题**
+
+- P1 首次完整测试运行时 `timerLiveOfflineFallback.test.ts` 的 1ms 边界断言偶发失败；定向复跑与后续全量均通过，本轮未改核心计时语义 — 保留为后续计时抖动用例风险 — ⑤
+- P2 华为 DBY-W09 未安装；按仓库 2026-10-29 范围仅要求 Windows 与小米，未恢复华为门禁 — ⑧
+- P2 2026-12-15 早前构建为 dirty 身份；将在干净源码提交后重建并回填哈希 — ⑥⑦
+
+**改动**
+
+- `shared/focus/timerPrediction.ts`、`electron/timer/focusTimerController.ts`、`electron/ipc.ts`、`electron/tray.ts`、`electron/main.ts`、`src/features/focus/TimerPanel.tsx`、`src/features/mini/MiniWindow.tsx`：用户操作先显示意图、按队列确认、失败回滚、结束画面等待账本导入；预测状态不触发结束副作用；历史投影只读确认快照。
+- `src/mobile/activeLedgerProjection.ts`、`src/mobile/dashboardModel.ts`、`src/mobile/DashboardView.tsx`、`src/mobile/MobileApp.tsx`、`src/mobile/ledgerPullPolicy.ts`：手机统计包含活动会话，统计页与远端结束触发增量拉账本。
+- `src/mobile/v2Cache.ts`：清缓存改为事务内重建读取投影并强制全量重拉，保留待上传与本地工作。
+- 新增 `tests/desktopOptimisticFocus.test.ts`、`tests/mobileActiveStats.test.ts`、`tests/mobileCacheReset.test.ts`、`tests/timerOptimisticWiring.test.ts`，同步更新 `tests/mobileLedgerPullPolicy.test.ts` 与 `tests/mobileDashboardRedesign.test.ts`。
+- 版本 1.13.1 / versionCode 1406；`CHANGELOG.md`、`README.md`、两份设计规范、`USER_REQUIREMENTS.md`、`SYNC_TROUBLESHOOTING.md` 同步。
+
 ## 2026-12-14 · FL-REQ-20261214-PC · v1.13.0
 
 **结论**

@@ -19,6 +19,7 @@ import {
 import { normalizeDeviceSyncEndpoint } from '@shared/sync/deviceProtocol';
 import { liveSegmentActiveElapsedMs } from '@shared/sync/liveFocusTime';
 import { FINISHED_PRESENTATION_HOLD_MS } from '@shared/focus/bandMath';
+import { predictTimerSnapshot } from '@shared/focus/timerPrediction';
 import {
   liveSnapshotVersion,
   shouldAcceptLiveSnapshot,
@@ -38,6 +39,22 @@ const MAX_RECONNECT_DELAY_MS = 60_000;
 const REQUEST_RETRY_DELAY_MS = 250;
 const REQUEST_MAX_ATTEMPTS = 2;
 const CONTROL_REQUEST_TIMEOUT_MS = 4_000;
+
+type InteractiveTimerAction = 'start' | 'pause' | 'resume' | 'finish';
+
+interface InteractiveTimerIntent {
+  action: InteractiveTimerAction;
+  task: LiveFocusTaskContext | null;
+  taskId: string | null;
+  taskSource: TaskSource | null;
+  title: string | null;
+  sessionId: string | null;
+  segmentId: string | null;
+  pauseId: string | null;
+  resolve: (snapshot: TimerSnapshot) => void;
+  reject: (error: unknown) => void;
+  generation: number;
+}
 
 class LiveFocusHttpError extends Error {
   constructor(readonly status: number) {
@@ -61,6 +78,12 @@ export class FocusTimerController {
   private liveConnectionKey: string | null = null;
   private pendingCommand: { key: string; promise: Promise<TimerSnapshot> } | null = null;
   private completionTimer: NodeJS.Timeout | null = null;
+  /** Last snapshot the authority actually confirmed. Display predictions never replace it. */
+  private confirmedSnapshot: TimerSnapshot | null = null;
+  private interactiveQueue: InteractiveTimerIntent[] = [];
+  private interactiveRunning = false;
+  private interactiveDisplayOwned = false;
+  private interactiveSendInProgress = false;
   /** 断网接管过的远端会话 id：重连时用它把远端残留的活动会话收口，避免幽灵计时器。 */
   private localizedSessionId: string | null = null;
 
@@ -120,6 +143,249 @@ export class FocusTimerController {
 
   getSnapshot(): TimerSnapshot {
     return this.liveMode ? this.snapshot : this.local.getSnapshot();
+  }
+
+  /**
+   * Display predictions are for immediate control feedback only. Read-only
+   * projections (session list/detail/statistics) must use the last authority ACK
+   * so an unconfirmed start never becomes a historical fact on the desktop.
+   */
+  getConfirmedSnapshot(): TimerSnapshot {
+    return this.liveMode ? (this.confirmedSnapshot ?? this.snapshot) : this.local.getSnapshot();
+  }
+
+  /**
+   * UI/tray/hotkey entry points. They publish a display prediction synchronously and
+   * still resolve only after the authority ACK, so the caller keeps its normal
+   * success/error feedback without making the interface wait for the network.
+   * Automation and MCP keep using toggle()/stop() and wait for the authority directly.
+   */
+  toggleFromUi(): Promise<TimerSnapshot> {
+    if (!this.isLiveEnabled()) return Promise.resolve(this.local.toggle());
+    const state = this.snapshot.state;
+    if (state === 'idle' || state === 'finished') {
+      return this.enqueueInteractive('start', null, null, null);
+    }
+    if (state === 'running') return this.enqueueInteractive('pause', null, null, null);
+    if (state === 'paused') return this.enqueueInteractive('resume', null, null, null);
+    return Promise.resolve(this.snapshot);
+  }
+
+  pauseFromUi(): Promise<TimerSnapshot> {
+    if (!this.isLiveEnabled()) return Promise.resolve(this.local.pause());
+    if (this.snapshot.state !== 'running') return Promise.resolve(this.snapshot);
+    return this.enqueueInteractive('pause', null, null, null);
+  }
+
+  resumeFromUi(): Promise<TimerSnapshot> {
+    if (!this.isLiveEnabled()) return Promise.resolve(this.local.resume());
+    if (this.snapshot.state !== 'paused') return Promise.resolve(this.snapshot);
+    return this.enqueueInteractive('resume', null, null, null);
+  }
+
+  stopFromUi(): Promise<TimerSnapshot> {
+    if (!this.isLiveEnabled()) return Promise.resolve(this.local.stop());
+    if (this.snapshot.state !== 'running' && this.snapshot.state !== 'paused') {
+      return Promise.resolve(this.snapshot);
+    }
+    return this.enqueueInteractive('finish', null, null, null);
+  }
+
+  startWithTaskFromUi(
+    taskId: string,
+    taskSource: TaskSource,
+    taskTitle?: string,
+  ): Promise<TimerSnapshot> {
+    if (!this.isLiveEnabled()) {
+      return Promise.resolve(this.local.startWithTask(taskId, taskSource, taskTitle));
+    }
+    if (this.snapshot.state === 'running' || this.snapshot.state === 'paused') {
+      return Promise.reject(new Error('当前已有进行中的专注'));
+    }
+    return this.enqueueInteractive(
+      'start',
+      { taskId, taskSource, taskTitle: taskTitle ?? null },
+      taskId,
+      taskSource,
+      taskTitle ?? null,
+    );
+  }
+
+  /** Same shape as the existing action callbacks, used by the UI command path. */
+  private enqueueInteractive(
+    action: InteractiveTimerAction,
+    task: LiveFocusTaskContext | null,
+    taskId: string | null,
+    taskSource: TaskSource | null,
+    title: string | null = null,
+  ): Promise<TimerSnapshot> {
+    if (this.interactiveQueue.some((intent) => intent.action === 'finish')) {
+      return Promise.reject(new Error('正在确认结束，请稍候'));
+    }
+    const now = Date.now();
+    if (!this.confirmedSnapshot) this.confirmedSnapshot = this.snapshot;
+    const ids = {
+      sessionId: action === 'start' ? crypto.randomUUID() : null,
+      segmentId: crypto.randomUUID(),
+      pauseId: crypto.randomUUID(),
+    };
+    return new Promise<TimerSnapshot>((resolve, reject) => {
+      const intent: InteractiveTimerIntent = {
+        action,
+        task,
+        taskId,
+        taskSource,
+        title,
+        sessionId: ids.sessionId,
+        segmentId: ids.segmentId,
+        pauseId: ids.pauseId,
+        resolve,
+        reject,
+        generation: this.generation,
+      };
+      this.interactiveQueue.push(intent);
+      this.interactiveDisplayOwned = true;
+      const predicted = this.predictInteractiveIntent(this.snapshot, intent, now);
+      this.snapshot = predicted;
+      this.publish(predicted);
+      void this.drainInteractiveQueue();
+    });
+  }
+
+  private async drainInteractiveQueue(): Promise<void> {
+    if (this.interactiveRunning) return;
+    this.interactiveRunning = true;
+    try {
+      while (this.interactiveQueue.length > 0) {
+        const intent = this.interactiveQueue[0];
+        if (this.pendingCommand) {
+          await this.pendingCommand.promise.catch(() => undefined);
+        }
+        if (intent.generation !== this.generation || !this.isLiveEnabled()) {
+          this.failInteractiveQueue(intent, new Error('实时同步连接已变更，操作未执行'));
+          break;
+        }
+        try {
+          this.interactiveSendInProgress = true;
+          const result = await this.send(intent.action, intent.task, null, {
+            forcedSessionId: intent.sessionId ?? undefined,
+            interactive: true,
+          });
+          this.interactiveSendInProgress = false;
+          this.interactiveQueue.shift();
+          if (intent.action === 'finish') {
+            // completeLiveSession already published the held finished display.
+            intent.resolve(result);
+            if (this.interactiveQueue.length > 0) {
+              for (const queued of this.interactiveQueue.splice(0)) {
+                queued.reject(new Error('专注已结束，后续操作未执行'));
+              }
+            }
+            break;
+          }
+          this.refreshInteractiveDisplay();
+          intent.resolve(this.snapshot);
+        } catch (error) {
+          this.interactiveSendInProgress = false;
+          this.handleInteractiveFailure(intent, error);
+          break;
+        }
+      }
+    } finally {
+      this.interactiveRunning = false;
+      if (this.interactiveQueue.length === 0) this.interactiveDisplayOwned = false;
+    }
+  }
+
+  private handleInteractiveFailure(intent: InteractiveTimerIntent, error: unknown): void {
+    const pending = this.interactiveQueue.splice(0);
+    this.interactiveDisplayOwned = false;
+    const confirmed = this.confirmedSnapshot ?? this.snapshot;
+    const isCurrent = (candidate: InteractiveTimerIntent) => candidate === intent;
+    const others = pending.filter((candidate) => !isCurrent(candidate));
+    const rejectOthers = (reason: unknown) => {
+      for (const candidate of others) candidate.reject(reason);
+    };
+    // A transport failure may still fall back to the local ledger; a semantic
+    // rejection must only roll back and keep the authority as the single truth.
+    this.snapshot = confirmed;
+    if (intent.action === 'start') {
+      try {
+        const next = this.fallbackToLocalStart(error, () =>
+          intent.taskId && intent.taskSource
+            ? this.local.startWithTask(intent.taskId, intent.taskSource, intent.title ?? undefined)
+            : this.local.toggle(),
+        );
+        rejectOthers(new Error('已切换本机计时，后续操作未执行，请重试'));
+        intent.resolve(next);
+      } catch (fallbackError) {
+        this.snapshot = confirmed;
+        this.publish(confirmed);
+        rejectOthers(fallbackError);
+        intent.reject(fallbackError);
+      }
+      return;
+    }
+    try {
+      const next = this.localizeLiveSession(error, intent.action, () =>
+        intent.action === 'pause'
+          ? this.local.pause()
+          : intent.action === 'resume'
+            ? this.local.resume()
+            : this.local.stop(),
+      );
+      rejectOthers(new Error('已切换本机计时，后续操作未执行，请重试'));
+      intent.resolve(next);
+    } catch (fallbackError) {
+      this.snapshot = confirmed;
+      this.publish(confirmed);
+      rejectOthers(fallbackError);
+      intent.reject(fallbackError);
+    }
+  }
+
+  private failInteractiveQueue(intent: InteractiveTimerIntent, error: unknown): void {
+    const pending = this.interactiveQueue.splice(0);
+    this.interactiveDisplayOwned = false;
+    for (const candidate of pending) candidate.reject(error);
+    if (!pending.includes(intent)) intent.reject(error);
+    const confirmed = this.confirmedSnapshot;
+    if (confirmed) {
+      this.snapshot = confirmed;
+      this.publish(confirmed);
+    }
+  }
+
+  private refreshInteractiveDisplay(): void {
+    const confirmed = this.confirmedSnapshot ?? this.snapshot;
+    let display = confirmed;
+    for (const intent of this.interactiveQueue) {
+      display = this.predictInteractiveIntent(display, intent, Date.now());
+    }
+    this.snapshot = display;
+    this.publish(display);
+  }
+
+  private predictInteractiveIntent(
+    base: TimerSnapshot,
+    intent: InteractiveTimerIntent,
+    now: number,
+  ): TimerSnapshot {
+    return predictTimerSnapshot(base, intent.action, {
+      now,
+      sessionId: intent.sessionId ?? undefined,
+      segmentId: intent.segmentId ?? undefined,
+      pauseId: intent.pauseId ?? undefined,
+      task:
+        intent.action === 'start' && intent.taskId && intent.taskSource
+          ? {
+              taskId: intent.taskId,
+              taskSource: intent.taskSource,
+              taskTitle: intent.title,
+            }
+          : null,
+      title: intent.title,
+    });
   }
 
   async toggle(): Promise<TimerSnapshot> {
@@ -368,7 +634,11 @@ export class FocusTimerController {
     action: Exclude<LiveFocusAction, 'adopt'>,
     task: LiveFocusTaskContext | null = null,
     segmentId: string | null = null,
+    options: { forcedSessionId?: string; interactive?: boolean } = {},
   ): Promise<TimerSnapshot> {
+    if (this.interactiveDisplayOwned && !options.interactive && !this.interactiveSendInProgress) {
+      return Promise.reject(new Error('用户操作正在确认，请稍后重试'));
+    }
     // Mouse, tray and global shortcuts share one command boundary. Repeated toggles
     // while awaiting the same ACK must not send multiple commands at one revision.
     const key = JSON.stringify([this.generation, this.snapshot.sessionId, action, task, segmentId]);
@@ -378,9 +648,11 @@ export class FocusTimerController {
       }
       return Promise.reject(new Error('上一次操作正在确认，请稍后重试'));
     }
-    const promise = this.sendCommand(action, task, segmentId).finally(() => {
-      if (this.pendingCommand?.promise === promise) this.pendingCommand = null;
-    });
+    const promise = this.sendCommand(action, task, segmentId, options.forcedSessionId).finally(
+      () => {
+        if (this.pendingCommand?.promise === promise) this.pendingCommand = null;
+      },
+    );
     this.pendingCommand = { key, promise };
     return promise;
   }
@@ -389,11 +661,13 @@ export class FocusTimerController {
     action: Exclude<LiveFocusAction, 'adopt'>,
     task: LiveFocusTaskContext | null = null,
     segmentId: string | null = null,
+    forcedSessionId?: string,
   ): Promise<TimerSnapshot> {
     const connection = getDeviceSyncRuntimeConnection();
     if (!connection) throw new Error('PC 实时专注未启用或连接配置不完整');
     const current = this.snapshot;
-    const sessionId = action === 'start' ? crypto.randomUUID() : current.sessionId;
+    const sessionId =
+      action === 'start' ? (forcedSessionId ?? crypto.randomUUID()) : current.sessionId;
     if (!sessionId) throw new Error('当前没有可控制的实时专注');
     const base = {
       commandId: crypto.randomUUID(),
@@ -569,12 +843,27 @@ export class FocusTimerController {
     connection: { endpoint: string; accessToken: string },
   ): void {
     if (!this.accept(value, false)) return;
+    // An interactive finish already showed the user the finished screen. Keep that
+    // frozen display while the completed ledger imports instead of flashing an
+    // empty idle frame and restoring it a moment later.
+    const heldFinish =
+      previous.pendingAction === 'finish' && previous.state === 'finished' ? previous : null;
     const generation = this.generation;
     const revision = value.snapshot.revision;
-    this.publish({
-      ...this.toTimerSnapshot(value.snapshot, Date.now()),
-      ledgerImportPending: !getSession(sessionId),
-    });
+    if (heldFinish) {
+      this.publish({
+        ...heldFinish,
+        state: 'finished',
+        sessionId,
+        pendingAction: undefined,
+        ledgerImportPending: !getSession(sessionId),
+      });
+    } else {
+      this.publish({
+        ...this.toTimerSnapshot(value.snapshot, Date.now()),
+        ledgerImportPending: !getSession(sessionId),
+      });
+    }
     // The authority has confirmed the end. Ledger import is background work and
     // cannot hold the control console, its command lock or the long-poll loop.
     void (async () => {
@@ -587,16 +876,22 @@ export class FocusTimerController {
         generation !== this.generation ||
         !this.isCurrentConnection(connection) ||
         this.liveRevision !== revision ||
-        this.snapshot.state !== 'idle'
+        (heldFinish ? this.snapshot.state !== 'finished' : this.snapshot.state !== 'idle')
       )
         return;
       const imported = getSession(sessionId);
       if (!imported) return;
       if (imported.status !== 'finished') {
-        this.publish(this.toTimerSnapshot(value.snapshot, Date.now()));
+        if (!heldFinish) this.publish(this.toTimerSnapshot(value.snapshot, Date.now()));
         return;
       }
-      this.publish({ ...previous, state: 'finished', sessionId });
+      this.publish({
+        ...(heldFinish ?? previous),
+        state: 'finished',
+        sessionId,
+        pendingAction: undefined,
+        ledgerImportPending: false,
+      });
       if (this.completionTimer) clearTimeout(this.completionTimer);
       this.completionTimer = setTimeout(() => {
         this.completionTimer = null;
@@ -869,7 +1164,11 @@ export class FocusTimerController {
     const observedAt = Date.now();
     this.clockOffsetMs = observedAt - response.serverTime;
     this.liveRevision = response.snapshot.revision;
-    if (publish) this.publish(this.toTimerSnapshot(response.snapshot, observedAt));
+    const confirmed = this.toTimerSnapshot(response.snapshot, observedAt);
+    this.confirmedSnapshot = confirmed;
+    // Interactive commands own the display until their queue settles; an ACK or a
+    // long-poll update must land in the confirmed baseline without flickering the UI.
+    if (publish && !this.interactiveDisplayOwned) this.publish(confirmed);
     setDeviceSyncLiveTelemetry({
       liveConnected: true,
       liveRevision: this.liveRevision,

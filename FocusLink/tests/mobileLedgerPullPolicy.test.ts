@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MOBILE_LEDGER_PULL_FRESH_MS,
   decideMobileLedgerPull,
+  shouldPullLedgerAfterLiveSnapshot,
   shouldDrainNativeCommands,
   type MobileLedgerPullTrace,
 } from '../src/mobile/ledgerPullPolicy';
@@ -101,6 +102,25 @@ describe('mobile ledger pull de-duplication', () => {
     }
   });
 
+  it('treats stats-page reconciliation like a resume trigger for de-duplication', () => {
+    expect(
+      decideMobileLedgerPull({
+        reason: 'stats',
+        connectionKey: CONNECTION,
+        now: 10_000 + MOBILE_LEDGER_PULL_FRESH_MS - 1,
+        trace: trace({ finishedAt: 10_400 }),
+      }),
+    ).toEqual({ start: false, skipReason: 'fresh' });
+  });
+
+  it('pulls the ledger when a remote finish turns the live state idle', () => {
+    expect(shouldPullLedgerAfterLiveSnapshot('running', 'idle')).toBe(true);
+    expect(shouldPullLedgerAfterLiveSnapshot('paused', 'idle')).toBe(true);
+    expect(shouldPullLedgerAfterLiveSnapshot('idle', 'running')).toBe(false);
+    expect(shouldPullLedgerAfterLiveSnapshot('running', 'paused')).toBe(false);
+    expect(shouldPullLedgerAfterLiveSnapshot(null, 'idle')).toBe(false);
+  });
+
   it('never applies the freshness window to a native command', () => {
     expect(
       decideMobileLedgerPull({
@@ -141,7 +161,8 @@ describe('mobile ledger pull wiring', () => {
     expect(app.match(/requestLedgerPull\('foreground'\)/g)).toHaveLength(1);
     expect(app.match(/requestLedgerPull\('retry'\)/g)).toHaveLength(1);
     expect(app.match(/requestLedgerPull\('manual'\)/g)).toHaveLength(2);
-    expect(app.match(/requestLedgerPull\('command'\)/g)).toHaveLength(2);
+    expect(app.match(/requestLedgerPull\('command'\)/g)).toHaveLength(3);
+    expect(app.match(/requestLedgerPull\('stats'\)/g)).toHaveLength(2);
     // The only direct call left is the replay of a trigger that arrived while a
     // pull was already running; every other entry point is gated.
     expect(app.match(/void pullLedger\(/g)).toHaveLength(1);

@@ -1216,6 +1216,10 @@ function pushSnapshot(snap: TimerSnapshot): void {
 
 /** 专注开始/结束时根据设置自动显示/隐藏小窗 */
 function handleTimerStateTransition(snap: TimerSnapshot): void {
+  // Optimistic display states and a confirmed finish whose ledger is still
+  // importing are not the moment to declare success or trigger external writes.
+  // Gating the tracked state here keeps a later authoritative transition visible.
+  if (snap.pendingAction || snap.ledgerImportPending) return;
   const prev = lastTimerState;
   lastTimerState = snap.state;
   if (prev === snap.state) return;
@@ -1375,7 +1379,8 @@ function ensureTrayAndHotkeys(): void {
         for (const win of getAllWindows()) win.webContents.send('timer:command-pending', true);
       }
       try {
-        await timer?.[action]();
+        if (action === 'toggle') await timer?.toggleFromUi();
+        else await timer?.stopFromUi();
       } catch (error) {
         for (const win of getAllWindows())
           win.webContents.send('toast:show', {

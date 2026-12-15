@@ -112,7 +112,8 @@ describe('mobile dashboard 3.0 focus day', () => {
 describe('mobile dashboard 3.0 structure', () => {
   it('reads local pending bundles and merges them into the stats source', () => {
     expect(dashboardSourceFlat).toContain('readPendingDeviceSyncBundles');
-    expect(dashboardSourceFlat).toContain('mergeMobileDashboardRecords(records, pendingRecords)');
+    expect(dashboardSourceFlat).toContain('mergeMobileDashboardRecords(');
+    expect(dashboardSourceFlat).toContain('activeFocus');
     expect(dashboardSourceFlat).toContain('summarizeMobileDashboardRecords(mergedRecords)');
     expect(dashboardSourceFlat).toContain('const [pendingRecords, setPendingRecords]');
   });

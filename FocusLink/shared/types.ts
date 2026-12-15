@@ -5,6 +5,11 @@ import { MINI_WINDOW_EXPANDED_SIZE } from './miniWindowLayout';
 import { DEFAULT_IDLE_AUTO_PAUSE_SECONDS } from './focus/focusTimeLimits';
 
 export type TimerState = 'idle' | 'running' | 'paused' | 'stopping' | 'finished';
+/**
+ * Interactive live command that is displayed optimistically while the authority
+ * acknowledgement is still in flight. This is UI state, never a sync confirmation.
+ */
+export type TimerPendingAction = 'start' | 'pause' | 'resume' | 'finish';
 export type TimerEvent = 'START' | 'PAUSE' | 'RESUME' | 'STOP' | 'RESET' | 'LINK_TASK' | 'SYNC';
 /** local is the canonical FocusLink task store; ticktick is import/writeback compatibility only. */
 export type TaskSource = 'local' | 'ticktick';
@@ -176,6 +181,8 @@ export type SyncStatus = 'pending' | 'synced' | 'failed' | 'skipped';
 export interface TimerSnapshot {
   /** Authority confirmed completion, but its completed ledger is not in the local projection yet. */
   ledgerImportPending?: boolean;
+  /** Display-only intent awaiting the authority ACK; omitted on confirmed snapshots. */
+  pendingAction?: TimerPendingAction;
   state: TimerState;
   sessionId: string | null;
   currentSegmentId: string | null;

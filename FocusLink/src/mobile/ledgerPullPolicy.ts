@@ -33,7 +33,7 @@
  * request is lost. Only the resume-shaped `fresh` skip discards a trigger.
  */
 
-export type MobileLedgerPullReason = 'manual' | 'retry' | 'foreground' | 'command';
+export type MobileLedgerPullReason = 'manual' | 'retry' | 'foreground' | 'command' | 'stats';
 
 export interface MobileLedgerPullTrace {
   connectionKey: string;
@@ -72,10 +72,25 @@ export function decideMobileLedgerPull(
   if (trace.finishedAt === null) {
     return { start: false, skipReason: 'in-flight' };
   }
-  if (reason === 'foreground' && now - trace.startedAt < MOBILE_LEDGER_PULL_FRESH_MS) {
+  if (
+    (reason === 'foreground' || reason === 'stats') &&
+    now - trace.startedAt < MOBILE_LEDGER_PULL_FRESH_MS
+  ) {
     return { start: false, skipReason: 'fresh' };
   }
   return { start: true, skipReason: null };
+}
+
+/**
+ * A remote finish is only visible to the stats page once the completed ledger
+ * has been pulled. The live long-poll changing to idle is the signal that the
+ * atomic finish commit (live state + completed bundle) has happened.
+ */
+export function shouldPullLedgerAfterLiveSnapshot(
+  previousState: string | null,
+  nextState: string | null,
+): boolean {
+  return (previousState === 'running' || previousState === 'paused') && nextState === 'idle';
 }
 
 /**

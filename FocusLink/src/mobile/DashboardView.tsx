@@ -11,6 +11,7 @@ import {
 import { Play, RefreshCw, X } from 'lucide-react';
 import type { DayLedgerAnalytics } from '@shared/dayLedgerAnalytics';
 import { includesFocusSessionInDailyLedger } from '@shared/sessionAnalytics';
+import type { DeviceSyncSessionBundle } from '@shared/sync/deviceProtocol';
 import type { SyncedTask } from '@shared/sync/taskSnapshotProtocol';
 import {
   buildDashboardTaskAllocation,
@@ -138,6 +139,8 @@ interface DashboardViewProps {
   lastSyncAt: number | null;
   cursor: string | null;
   tasks?: readonly SyncedTask[] | null;
+  /** In-progress live/offline session projected like the desktop's sessions.analytics. */
+  activeFocus?: { bundle: DeviceSyncSessionBundle; origin: 'cloud' | 'local' } | null;
   referenceNow?: number;
   /** 仅用于首屏与测试：默认统计范围；运行时仍由范围条切换。 */
   initialRange?: DashboardRangeChoice;
@@ -157,6 +160,7 @@ export const DashboardView = memo(function DashboardView({
   configured,
   lastSyncAt,
   cursor,
+  activeFocus = null,
   referenceNow = Date.now(),
   initialRange = 'today',
   initialLens,
@@ -201,8 +205,19 @@ export const DashboardView = memo(function DashboardView({
   }, [pendingUploadCount, records]);
 
   const mergedRecords = useMemo(
-    () => mergeMobileDashboardRecords(records, pendingRecords),
-    [pendingRecords, records],
+    () =>
+      mergeMobileDashboardRecords(
+        records,
+        pendingRecords,
+        activeFocus
+          ? {
+              entityId: activeFocus.bundle.session.id,
+              bundle: activeFocus.bundle,
+              origin: activeFocus.origin,
+            }
+          : null,
+      ),
+    [activeFocus, pendingRecords, records],
   );
   const syncSummary = useMemo(
     () => summarizeMobileDashboardRecords(mergedRecords),

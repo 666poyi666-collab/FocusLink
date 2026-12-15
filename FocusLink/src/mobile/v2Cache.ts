@@ -815,6 +815,62 @@ export async function resetMobileV2Epoch(
   }
 }
 
+/**
+ * Drop every read projection and force the next sync to rebuild from the epoch
+ * start, without discarding durable unsent work, local focus runtime, conflicts
+ * or operation history. This is what the user-facing "clear cache" must do:
+ * clearing only the bundles store while leaving a v2-active cursor at the tail
+ * makes the next incremental pull return nothing and the ledger stay empty.
+ */
+export async function resetMobileV2ReadCache(): Promise<void> {
+  const database = await openMobileDatabase();
+  const transaction = database.transaction([ENTITY_STATE, 'bundles', META], 'readwrite');
+  const entityStore = transaction.objectStore(ENTITY_STATE);
+  const bundleStore = transaction.objectStore('bundles');
+  const metaStore = transaction.objectStore(META);
+  const completion = done(transaction);
+  try {
+    const owner = (await request(metaStore.get(BOOTSTRAP_KEY))) as
+      { value?: MobileV2BootstrapCheckpoint } | undefined;
+    entityStore.clear();
+    bundleStore.clear();
+    for (const key of [
+      'cursor',
+      'lastSyncAt',
+      'serverTime',
+      'liveFocusSnapshot',
+      'taskSnapshot',
+      'taskSnapshot.legacy.v1',
+      LAST_VERIFIED_KEY,
+      LAST_ERROR_KEY,
+    ]) {
+      metaStore.delete(key);
+    }
+    if (owner?.value) {
+      metaStore.put({
+        key: BOOTSTRAP_KEY,
+        value: {
+          ...owner.value,
+          state: 'uninitialized',
+          cursor: null,
+          updatedAt: Date.now(),
+        } satisfies MobileV2BootstrapCheckpoint,
+      });
+    }
+    await completion;
+  } catch (error) {
+    try {
+      transaction.abort();
+    } catch {
+      // The transaction may already be closed after a request failure.
+    }
+    await completion.catch(() => undefined);
+    throw error;
+  } finally {
+    database.close();
+  }
+}
+
 export async function mobileV2EntityMatches(
   entityType: SyncV2Mutation['entityType'],
   entityId: string,

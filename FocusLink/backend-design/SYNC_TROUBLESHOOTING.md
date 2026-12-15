@@ -546,7 +546,7 @@ durable 队列 `tomatodo.pendingSegmentIdsV060` 仍是扁平 `string[]`，记录
 
 1. 同一时间查看 `hotkey trigger pressed`、异步完成/失败和 `liveFocus` 日志。按键有记录但状态未变，不代表未触发；早期版本会在网络结果之前错误写 `success:true`。2026-10-15 15:04:59 → 15:05:09 的真实记录是 10.255 秒后 transport 失败。
 2. 任务读取若先等待 `/sync/v2/tasks`，断网会拖住已有本地任务。v1.6.2 的 `tasks:refresh({localOnly:true})` 不经过云端/CLI，已有列表可浏览，后台失败保留数据并显示更新失败。
-3. 小窗操作有「确认中」或错误反馈，仍保持原有状态，表示尚无云端 ACK；不得改本地数据库或伪造 running 解除远端会话锁。
+3. 自 v1.13.1 起，小窗和主窗操作会先把目标状态画出来并标「同步确认中」，这只表示云端 ACK 未到；不得改本地数据库或把它当成同步成功。失败必须回滚并给出错误。旧版「保持原样直到 ACK」不再是需求。
 
 ### 诊断顺序
 
@@ -1027,3 +1027,31 @@ P2 真实 finish 尚未验收 — 结束时必须回读账本，不能只凭实�
 - 回归：`tests/liveFocusTime.test.ts`、`tests/liveFocusCloud.test.ts` 与 `tests/desktopLiveFocusController.test.ts` 覆盖嵌套 pause、open pause、整段暂停、finish 账本与客户端分段映射；定向 30/30，全量 186 文件 / 1,611 用例全绿。
 - 真机验收：手机端与 PC 端读取同一 sessionId 时，active 不应因暂停而增长；用户结束专注后，完成账本的 active+pause 必须等于 wall。
 
+## FL-SYNC-042：PC 点击开始/暂停/结束要等网络，手机统计长期和 PC 对不上
+
+**结论**
+
+这是三个独立缺陷叠在一起，不是单次网络慢：桌面把云端确认放在界面响应之前；手机统计只算已完成账本，桌面还会注入进行中会话；清缓存只清完成账本、保留 v2 游标，清完不再重建。状态：v1.13.1 已实现，验证结论以 `IMPLEMENTATION_LOG.md` 顶部条目为准。
+
+**事实**
+
+| 序号 | 事实 | 证据位置 | 证据类型 |
+| --- | --- | --- | --- |
+| ① | 旧 `toggle/stop` 在 live 模式先 await `/sync/v2/live/command` 再发布快照，渲染层也等 IPC 返回后才更新并在此期间禁用按钮 | `electron/timer/focusTimerController.ts:125`（修复前）、`src/features/focus/TimerPanel.tsx:160` | 证据记录 |
+| ② | PC `sessions:analytics` 注入当前进行中会话，手机 Dashboard 的输入只有完成账本和本机 pending | `electron/ipc.ts:525`（修复前）、`src/mobile/DashboardView.tsx:203` | 证据记录 |
+| ③ | 手机没有周期账本刷新；远端从 running/paused 变 idle 不触发拉取，只有本机结束、手动、retry 或回前台才拉 | `src/mobile/MobileApp.tsx:2403`（修复前） | 证据记录 |
+| ④ | 清缓存只清 `bundles` 和部分 meta，保留 v2 实体状态、bootstrap 游标与 outbox；下一次 v2-active 增量拉取从游标尾部返回空 | `src/mobile/cache.ts:390`（修复前）、`src/mobile/v2Sync.ts:183` | 证据记录 |
+
+**诊断顺序**
+
+1. 先确认 PC 是否开启「PC 参与实时专注」。关闭时点击本机即时属于既有路径，不应再用本编号解释。
+2. 手机统计只在有进行中专注时差一截：看 PC 的今日会话数是否包含当前会话、手机是否缺少同 id 会话；按事实②处理。
+3. 手机一直显示旧数字或 PC 结束后不更新：先看是否停在统计页未切前台、是否有 retry/429，再核对账本拉取触发；不能先清数据。
+4. 清缓存后一直空着：检查 `syncV2.bootstrap` 是否仍是 v2-active 且 cursor 在尾部；旧实现需要重新触发全量拉取，不能靠反复清缓存。
+
+**修复与验收**
+
+- PC 交互入口使用 `*FromUi` 先发布 `pendingAction` 显示快照，命令串行按 revision 发送；ACK 收敛、拒绝/超时回滚，transport 失败沿用既有本机接管。结束 ACK 后保留 finished 画面直到导入完成，预测状态不触发结束副作用。
+- 手机统计加入活动会话投影并按 sessionId 去重；PC 统计读取确认快照。进入统计页、回前台、远端结束时拉取完成账本；统计页可见时低频增量校对，失败走既有退避。
+- 清缓存改为 `resetMobileV2ReadCache`：同事务清空 bundles / 实体状态 / bootstrap cursor / 实时与任务读取快照，保留 outbox、pending、冲突和本机专注；下次从 epoch 起点全量重拉。
+- 回归：`tests/desktopOptimisticFocus.test.ts`、`tests/mobileActiveStats.test.ts`、`tests/mobileCacheReset.test.ts`、`tests/mobileLedgerPullPolicy.test.ts`、`tests/timerOptimisticWiring.test.ts`；全量与真机结果见顶部条目。

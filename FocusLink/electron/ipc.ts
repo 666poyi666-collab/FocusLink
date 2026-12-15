@@ -142,10 +142,10 @@ export function registerIpc(
 ): void {
   // ============ Timer ============
   ipcMain.handle('timer:get-snapshot', () => timer.getSnapshot());
-  ipcMain.handle('timer:toggle', () => timer.toggle());
-  ipcMain.handle('timer:pause', () => timer.pause());
-  ipcMain.handle('timer:resume', () => timer.resume());
-  ipcMain.handle('timer:stop', () => timer.stop());
+  ipcMain.handle('timer:toggle', () => timer.toggleFromUi());
+  ipcMain.handle('timer:pause', () => timer.pauseFromUi());
+  ipcMain.handle('timer:resume', () => timer.resumeFromUi());
+  ipcMain.handle('timer:stop', () => timer.stopFromUi());
   ipcMain.handle('timer:reset', () => timer.reset());
 
   // 带任务原子启动：开始专注时同时写入 Session 默认任务 + 第一个 Segment 任务
@@ -157,7 +157,7 @@ export function registerIpc(
         const task = LocalTaskProvider.getById(args.taskId);
         title = task?.title;
       }
-      return timer.startWithTask(args.taskId, args.taskSource, title);
+      return timer.startWithTaskFromUi(args.taskId, args.taskSource, title);
     },
   );
 
@@ -523,7 +523,7 @@ export function registerIpc(
   // ============ Sessions ============
   // 进行中的实时会话只存在于云端，本地库没有行；读接口统一注入一次投影，统计页才看得到。
   const liveProjection = () =>
-    projectLiveSession(timer.getSnapshot(), (id) => Boolean(getSessionDb(id)));
+    projectLiveSession(timer.getConfirmedSnapshot(), (id) => Boolean(getSessionDb(id)));
   ipcMain.handle('sessions:list', (_e, limit?: number) => {
     const size = limit ?? 100;
     const rows = listSessions(size);

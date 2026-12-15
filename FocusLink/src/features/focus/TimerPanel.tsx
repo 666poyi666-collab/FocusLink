@@ -98,7 +98,6 @@ export function TimerPanel() {
   const [immersive, setImmersive] = useState(false);
   const [immersiveLeaving, setImmersiveLeaving] = useState(false);
   const [transitionCue, setTransitionCue] = useState<'start' | 'finish' | null>(null);
-  const [actionPending, setActionPending] = useState(false);
   const immersiveExitTimer = useRef<number | null>(null);
   const transitionCueTimer = useRef<number | null>(null);
   const previousStateRef = useRef(state);
@@ -158,40 +157,34 @@ export function TimerPanel() {
   }, [consumeTaskPickerRequest, isRunning, taskPickerRequest]);
 
   const handleToggle = async () => {
-    if (actionPending) return;
-    setActionPending(true);
     try {
       if (state === 'finished') {
         await window.focuslink.timer.reset();
         if (pendingTask) {
-          const snap = await window.focuslink.timer.startWithTask(
+          await window.focuslink.timer.startWithTask(
             pendingTask.id,
             pendingTask.source,
             pendingTask.title,
           );
-          useStore.getState().setSnapshot(snap);
           setPendingTask(null);
           addToast(`已开始新一轮专注：${pendingTask.title}`, 'success');
           return;
         }
-        const snap = await window.focuslink.timer.toggle();
-        useStore.getState().setSnapshot(snap);
+        await window.focuslink.timer.toggle();
         addToast('已开始新一轮专注', 'success');
         return;
       }
       if (state === 'idle' && pendingTask) {
-        const snap = await window.focuslink.timer.startWithTask(
+        await window.focuslink.timer.startWithTask(
           pendingTask.id,
           pendingTask.source,
           pendingTask.title,
         );
-        useStore.getState().setSnapshot(snap);
         setPendingTask(null);
         addToast(`已开始专注：${pendingTask.title}`, 'success');
         return;
       }
-      const snap = await window.focuslink.timer.toggle();
-      useStore.getState().setSnapshot(snap);
+      await window.focuslink.timer.toggle();
       if (state === 'idle') {
         addToast('已开始专注 · 未关联任务', 'success');
       } else if (state === 'running') {
@@ -203,25 +196,18 @@ export function TimerPanel() {
       }
     } catch (e) {
       addToast('操作失败：' + (e as Error).message, 'error');
-    } finally {
-      setActionPending(false);
     }
   };
 
   const handleStop = async () => {
-    if (actionPending) return;
-    setActionPending(true);
     try {
       const snap = await window.focuslink.timer.stop();
-      useStore.getState().setSnapshot(snap);
       addToast(
         snap.ledgerImportPending ? '专注已结束，记录已保存在云端，等待导入本机' : '专注已结束',
         snap.ledgerImportPending ? 'info' : 'success',
       );
     } catch (e) {
       addToast('结束失败：' + (e as Error).message, 'error');
-    } finally {
-      setActionPending(false);
     }
   };
 
@@ -427,6 +413,7 @@ export function TimerPanel() {
 
   const timerLabel = (
     <div className="timer-readout-meta">
+      {snapshot?.pendingAction && <span className="meta-state">同步确认中</span>}
       {state === 'paused' ? (
         <>
           <span className="meta-state paused">已暂停</span>
@@ -455,7 +442,7 @@ export function TimerPanel() {
           key={`primary-${state}-${toggleLabel}`}
           className={`btn-main-action ${state === 'running' ? 'btn-solid' : 'btn-accent'}`}
           onClick={handleToggle}
-          disabled={state === 'stopping' || actionPending}
+          disabled={state === 'stopping'}
           initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 3 }}
           animate={{ opacity: 1, y: 0 }}
           exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -2 }}
@@ -469,7 +456,7 @@ export function TimerPanel() {
       <button
         className="btn-outline btn-stop-action"
         onClick={handleStop}
-        disabled={isIdle || isFinished || state === 'stopping' || actionPending}
+        disabled={isIdle || isFinished || state === 'stopping'}
       >
         <Icon.Square size="xs" />
         结束

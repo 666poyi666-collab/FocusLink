@@ -212,13 +212,11 @@ export function MiniWindow() {
   const [dockedPlacement, setDockedPlacement] = useState<MiniWindowDockPlacement | null>(null);
   const [dockTransitioning, setDockTransitioning] = useState(false);
   const [commandPending, setCommandPending] = useState(false);
-  const commandPendingRef = useRef(false);
   const [commandError, setCommandError] = useState<string | null>(null);
 
   useEffect(
     () =>
       window.focuslink.on('timer:command-pending', (pending) => {
-        commandPendingRef.current = pending;
         setCommandPending(pending);
         if (pending) setCommandError(null);
       }),
@@ -354,6 +352,7 @@ export function MiniWindow() {
   }, [currentTaskTitle, commandError, collapsed, reduceMotion, settings?.fontProfile]);
   const isRunning = state === 'running';
   const isPaused = state === 'paused';
+  const confirmPending = commandPending || Boolean(snapshot?.pendingAction);
   const primaryMs = isPaused ? currentPauseMs : currentFocusMs;
   const primaryButtonClass = isRunning
     ? 'mini-action-hold'
@@ -382,18 +381,12 @@ export function MiniWindow() {
   const handleToggle = useCallback(
     async (event: React.MouseEvent) => {
       event.stopPropagation();
-      if (state === 'stopping' || commandPendingRef.current) return;
-      commandPendingRef.current = true;
-      setCommandPending(true);
+      if (state === 'stopping') return;
       setCommandError(null);
       try {
-        const next = await triggerMiniToggle(state, window.focuslink.timer);
-        if (next) setSnapshot(next);
+        await triggerMiniToggle(state, window.focuslink.timer);
       } catch (error) {
         setCommandError(error instanceof Error ? ipcErrorMessage(error) : '操作未确认，请重试');
-      } finally {
-        commandPendingRef.current = false;
-        setCommandPending(false);
       }
     },
     [state],
@@ -402,18 +395,12 @@ export function MiniWindow() {
   const handleStop = useCallback(
     async (event: React.MouseEvent) => {
       event.stopPropagation();
-      if (state === 'stopping' || commandPendingRef.current) return;
-      commandPendingRef.current = true;
-      setCommandPending(true);
+      if (state === 'stopping') return;
       setCommandError(null);
       try {
-        const next = await triggerMiniStop(state, window.focuslink.timer);
-        if (next) setSnapshot(next);
+        await triggerMiniStop(state, window.focuslink.timer);
       } catch (error) {
         setCommandError(error instanceof Error ? ipcErrorMessage(error) : '操作未确认，请重试');
-      } finally {
-        commandPendingRef.current = false;
-        setCommandPending(false);
       }
     },
     [state],
@@ -486,7 +473,7 @@ export function MiniWindow() {
                   className={`mini-collapsed-label ${commandError ? 'mini-command-error' : meta.textClass}`}
                   role={commandError ? 'alert' : undefined}
                 >
-                  {commandError ? '未确认' : commandPending ? '确认中' : meta.stripLabel}
+                  {commandError ? '未确认' : confirmPending ? '确认中' : meta.stripLabel}
                 </span>
               </span>
               <div
@@ -590,19 +577,19 @@ export function MiniWindow() {
                       className={`mini-primary-button ${primaryButtonClass} no-drag`}
                       data-testid="mini-primary-action"
                       onClick={handleToggle}
-                      disabled={primaryAction.disabled || commandPending}
-                      aria-busy={state === 'stopping' || commandPending}
+                      disabled={primaryAction.disabled}
+                      aria-busy={state === 'stopping' || confirmPending}
                       whileTap={{ scale: 0.97 }}
                       transition={{ duration: 0.14 }}
                     >
                       <FocusGlyph glyph={primaryAction.glyph} size={12} />
-                      {commandPending ? '确认中' : primaryAction.label}
+                      {confirmPending ? '确认中' : primaryAction.label}
                     </motion.button>
                     <motion.button
                       className="mini-secondary-button no-drag"
                       data-testid="mini-stop"
                       onClick={handleStop}
-                      disabled={isMiniStopDisabled(state) || commandPending}
+                      disabled={isMiniStopDisabled(state)}
                       whileTap={{ scale: 0.98 }}
                       transition={{ duration: 0.12 }}
                     >
